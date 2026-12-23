@@ -1,0 +1,1922 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe traveler profile document (excludes PII such as email or phone).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Traveler display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique-style handle without spaces.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short traveler bio.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "location": {
+          "type": "string",
+          "description": "Home city or region.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Profile avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "coverUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Profile banner URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "interests": {
+          "type": "array",
+          "description": "Up to 12 traveler interest tags.",
+          "maxLength": 12
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "fullName", "username", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII document containing verified email, auth state, initial setup flags, and user permission preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address (empty only for phone-only accounts).",
+          "minLength": 0,
+          "maxLength": 254
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether email is verified by provider."
+        },
+        "providerId": {
+          "type": "string",
+          "description": "Sign-in provider identifier.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "E.164 phone number if signed up with phone.",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "username": {
+          "type": "string",
+          "description": "Initial or saved login username.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "credentialSetupCompleted": {
+          "type": "boolean",
+          "description": "Whether the user has completed initial credential setup."
+        },
+        "credentialPromptDismissed": {
+          "type": "boolean",
+          "description": "Whether the user dismissed the one-time initial credential prompt."
+        },
+        "initialDetailsCompleted": {
+          "type": "boolean",
+          "description": "Whether initial signup profile details have been captured once."
+        },
+        "permissionLocation": {
+          "type": "string",
+          "description": "User decision for device Location access.",
+          "enum": ["prompt", "granted", "denied"]
+        },
+        "permissionMedia": {
+          "type": "string",
+          "description": "User decision for device Media and Photos access.",
+          "enum": ["prompt", "granted", "denied"]
+        },
+        "permissionContacts": {
+          "type": "string",
+          "description": "User decision for Contacts and Buddy directory access.",
+          "enum": ["prompt", "granted", "denied"]
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest authenticated sign-in."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "email", "emailVerified", "providerId", "createdAt", "updatedAt"]
+    },
+    "UserTrip": {
+      "title": "UserTrip",
+      "description": "Personal saved, shared, or planned trip synced to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Trip document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the trip owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Trip title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "destination": {
+          "type": "string",
+          "description": "Primary trip destination.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "description": "Destination country.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle status of the trip.",
+          "enum": ["Planning", "Upcoming", "Ongoing", "Completed"]
+        },
+        "totalDistanceKm": {
+          "type": "number",
+          "description": "Calculated route distance in kilometres."
+        },
+        "durationDays": {
+          "type": "number",
+          "description": "Duration in days."
+        },
+        "totalBudgetInr": {
+          "type": "number",
+          "description": "Estimated budget in INR."
+        },
+        "coverUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Cover photo URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "routeSummary": {
+          "type": "string",
+          "description": "Route summary label.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "origin": {
+          "type": "string",
+          "description": "Origin city.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "mode": {
+          "type": "string",
+          "description": "Travel mode.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "flag": {
+          "type": "string",
+          "description": "Country flag emoji.",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "sharedFromUid": {
+          "type": "string",
+          "description": "Original sender UID when added via buddy invite.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "sharedFromName": {
+          "type": "string",
+          "description": "Original sender display name when added via buddy invite.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "sourceTripId": {
+          "type": "string",
+          "description": "Canonical shared trip document ID linking creator and accepted buddies.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "title", "destination", "status", "createdAt", "updatedAt"]
+    },
+    "TravelerDirectoryEntry": {
+      "title": "TravelerDirectoryEntry",
+      "description": "PII-free discoverable TravelMate account entry used for finding trip buddies.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "TravelMate handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "usernameLower": {
+          "type": "string",
+          "description": "Lowercase handle for search.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "fullNameLower": {
+          "type": "string",
+          "description": "Lowercase display name for search.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Public avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "coverUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Public cover photo URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "location": {
+          "type": "string",
+          "description": "Home city or region.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "isDiscoverable": {
+          "type": "boolean",
+          "description": "Whether this account appears in buddy search."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "fullName", "username", "usernameLower", "fullNameLower", "isDiscoverable", "createdAt", "updatedAt"]
+    },
+    "EmailLookupEntry": {
+      "title": "EmailLookupEntry",
+      "description": "Privacy-preserving SHA-256 email hash lookup pointing to a TravelMate user without storing raw emails.",
+      "type": "object",
+      "properties": {
+        "emailHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of lowercased email.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "TravelMate handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Public avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["emailHash", "uid", "fullName", "username", "createdAt", "updatedAt"]
+    },
+    "TripInvite": {
+      "title": "TripInvite",
+      "description": "Cross-user buddy invite and notification for an ongoing or completed TravelMate journey.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Invite document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tripId": {
+          "type": "string",
+          "description": "Source trip ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tripTitle": {
+          "type": "string",
+          "description": "Trip title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "tripDestination": {
+          "type": "string",
+          "description": "Primary destination.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "tripCountry": {
+          "type": "string",
+          "description": "Destination country.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "tripStatus": {
+          "type": "string",
+          "description": "Lifecycle status of the shared trip.",
+          "enum": ["Planning", "Upcoming", "Ongoing", "Completed"]
+        },
+        "routeSummary": {
+          "type": "string",
+          "description": "Route summary text.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "origin": {
+          "type": "string",
+          "description": "Trip starting point.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "mode": {
+          "type": "string",
+          "description": "Travel mode.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "flag": {
+          "type": "string",
+          "description": "Country flag emoji.",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "durationDays": {
+          "type": "number",
+          "description": "Number of days."
+        },
+        "totalDistanceKm": {
+          "type": "number",
+          "description": "Distance in km."
+        },
+        "totalBudgetInr": {
+          "type": "number",
+          "description": "Budget in INR."
+        },
+        "coverUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Cover image URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "dayTitles": {
+          "type": "array",
+          "description": "Up to 30 day titles for reconstructing itinerary.",
+          "maxLength": 30
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "UID of the user sending the buddy invite.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of sender.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderUsername": {
+          "type": "string",
+          "description": "Handle of sender.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "senderAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of sender.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "recipientUid": {
+          "type": "string",
+          "description": "UID of the invited TravelMate buddy.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientName": {
+          "type": "string",
+          "description": "Display name of recipient.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "recipientUsername": {
+          "type": "string",
+          "description": "Handle of recipient.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "recipientAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of recipient.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "status": {
+          "type": "string",
+          "description": "Current invite status.",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "acceptedTripId": {
+          "type": "string",
+          "description": "Trip ID saved to recipient's trips upon acceptance.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "tripId",
+        "tripTitle",
+        "tripDestination",
+        "tripStatus",
+        "senderUid",
+        "senderName",
+        "senderUsername",
+        "recipientUid",
+        "recipientName",
+        "recipientUsername",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedTrip": {
+      "title": "SharedTrip",
+      "description": "Collaborative trip snapshot shared across creator and invited/joined TravelMate buddies.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerUsername": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "ownerAvatarUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "destination": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "country": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Planning", "Upcoming", "Ongoing", "Completed"] },
+        "routeSummary": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "origin": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "mode": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "flag": { "type": "string", "minLength": 0, "maxLength": 16 },
+        "startDate": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "endDate": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "durationDays": { "type": "number" },
+        "totalDistanceKm": { "type": "number" },
+        "totalBudgetInr": { "type": "number" },
+        "coverUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "itineraryJson": { "type": "string", "minLength": 0, "maxLength": 180000 },
+        "progressJson": { "type": "string", "minLength": 0, "maxLength": 20000 },
+        "memberUids": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "invitedUids": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "ownerName",
+        "ownerUsername",
+        "title",
+        "destination",
+        "status",
+        "memberUids",
+        "invitedUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedTripMember": {
+      "title": "SharedTripMember",
+      "description": "Member entry in a shared trip roster so creator and co-buddies can view each other.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "role": { "type": "string", "enum": ["owner", "buddy"] },
+        "status": { "type": "string", "enum": ["joined", "pending", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "tripId",
+        "fullName",
+        "username",
+        "role",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FriendEntry": {
+      "title": "FriendEntry",
+      "description": "TravelMate friend connection owned by userId for sharing posts, reels, and completed trips.",
+      "type": "object",
+      "properties": {
+        "friendUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the connected friend.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the list owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Friend display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "Friend handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Friend avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "location": {
+          "type": "string",
+          "description": "Friend city or region.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["friendUid", "ownerUid", "fullName", "username", "createdAt", "updatedAt"]
+    },
+    "SharedFeedItem": {
+      "title": "SharedFeedItem",
+      "description": "Cross-user travel post, reel, or completed trip shared publicly or with selected TravelMate friends.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Feed item document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "description": "Feed entry kind.",
+          "enum": ["post", "reel", "completed_trip"]
+        },
+        "postKind": {
+          "type": "string",
+          "description": "Sub-kind for posts.",
+          "enum": ["photo", "blog"]
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the publisher.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of author.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorUsername": {
+          "type": "string",
+          "description": "Handle of author.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "authorAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of author.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "audience": {
+          "type": "string",
+          "description": "Visibility scope of the shared item.",
+          "enum": ["Public", "Friends"]
+        },
+        "allowedFriendUids": {
+          "type": "array",
+          "description": "Bounded list of follower and friend UIDs permitted to view Friends-scoped items.",
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline or trip title.",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "location": {
+          "type": "string",
+          "description": "Location or destination label.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "caption": {
+          "type": "string",
+          "description": "Post, reel, or trip caption.",
+          "minLength": 0,
+          "maxLength": 2200
+        },
+        "hashtags": {
+          "type": "array",
+          "description": "Up to 12 hashtags.",
+          "maxLength": 12
+        },
+        "mediaUrls": {
+          "type": "array",
+          "description": "Up to 10 remote image or video URLs.",
+          "maxLength": 10
+        },
+        "taggedHandles": {
+          "type": "array",
+          "description": "Up to 15 tagged TravelMate handles.",
+          "maxLength": 15
+        },
+        "previewData": {
+          "type": "string",
+          "description": "Optional compressed image data URI for device-uploaded previews.",
+          "maxLength": 300000
+        },
+        "mediaTypes": {
+          "type": "array",
+          "description": "Parallel array indicating image or video per slide.",
+          "maxLength": 10
+        },
+        "musicTitle": {
+          "type": "string",
+          "description": "Attached soundtrack title.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "musicArtist": {
+          "type": "string",
+          "description": "Attached soundtrack artist.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "musicId": {
+          "type": "string",
+          "description": "Track identifier.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "musicPreviewUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Audio stream URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "musicSoundscapeId": {
+          "type": "string",
+          "description": "Built-in soundscape preset ID.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "tripId": {
+          "type": "string",
+          "description": "Associated trip ID for completed trip shares.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "tripRoute": {
+          "type": "string",
+          "description": "Completed trip route summary.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "tripDays": {
+          "type": "number",
+          "description": "Trip duration in days."
+        },
+        "tripDistanceKm": {
+          "type": "number",
+          "description": "Completed trip distance in km."
+        },
+        "tripBudgetInr": {
+          "type": "number",
+          "description": "Completed trip budget in INR."
+        },
+        "tripFlag": {
+          "type": "string",
+          "description": "Country flag emoji.",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "likesCount": {
+          "type": "number",
+          "description": "Total likes count."
+        },
+        "allowComments": {
+          "type": "boolean",
+          "description": "Whether viewers are allowed to post comments on this feed item."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "itemType",
+        "authorUid",
+        "authorName",
+        "authorUsername",
+        "audience",
+        "allowedFriendUids",
+        "location",
+        "mediaUrls",
+        "likesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedFeedComment": {
+      "title": "SharedFeedComment",
+      "description": "User comment attached to a shared feed post, reel, or completed trip.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Comment document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "description": "Parent sharedFeed document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the commenter.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the commenter.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorUsername": {
+          "type": "string",
+          "description": "Handle of the commenter.",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "authorAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of the commenter.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "text": {
+          "type": "string",
+          "description": "Comment message text.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "replyToHandle": {
+          "type": "string",
+          "description": "Optional handle being replied to.",
+          "minLength": 0,
+          "maxLength": 44
+        },
+        "likesCount": {
+          "type": "number",
+          "description": "Total likes on this comment."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "itemId",
+        "authorUid",
+        "authorName",
+        "authorUsername",
+        "text",
+        "likesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedFeedLike": {
+      "title": "SharedFeedLike",
+      "description": "Immutable per-user like receipt preventing duplicate likes and arbitrary likesCount manipulation on sharedFeed items.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who liked the item.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "description": "Parent sharedFeed document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["uid", "itemId", "createdAt"]
+    },
+    "SharedFeedCommentLike": {
+      "title": "SharedFeedCommentLike",
+      "description": "Immutable per-user like receipt preventing duplicate likes and arbitrary likesCount manipulation on sharedFeed comments.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who liked the comment.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "description": "Grandparent sharedFeed document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "commentId": {
+          "type": "string",
+          "description": "Parent comment document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["uid", "itemId", "commentId", "createdAt"]
+    },
+    "FollowingEntry": {
+      "title": "FollowingEntry",
+      "description": "TravelMate account followed by the owner user.",
+      "type": "object",
+      "properties": {
+        "targetUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the followed traveler.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who is following.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Followed traveler display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "Followed traveler handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Followed traveler avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "location": {
+          "type": "string",
+          "description": "Followed traveler city or region.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["targetUid", "ownerUid", "fullName", "username", "createdAt", "updatedAt"]
+    },
+    "FollowerEntry": {
+      "title": "FollowerEntry",
+      "description": "TravelMate follower connected to a user's profile.",
+      "type": "object",
+      "properties": {
+        "followerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the follower.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile being followed.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Follower display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "username": {
+          "type": "string",
+          "description": "Follower handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Follower avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "location": {
+          "type": "string",
+          "description": "Follower city or region.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["followerUid", "targetUid", "fullName", "username", "createdAt", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Direct messaging conversation between two verified TravelMate travelers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic chat thread ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Sorted pair of participant Firebase UIDs.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_\\-]+$"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "p1Uid": {
+          "type": "string",
+          "description": "First participant UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "p1Name": {
+          "type": "string",
+          "description": "First participant display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "p1Username": {
+          "type": "string",
+          "description": "First participant handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "p1AvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "First participant avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "p2Uid": {
+          "type": "string",
+          "description": "Second participant UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "p2Name": {
+          "type": "string",
+          "description": "Second participant display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "p2Username": {
+          "type": "string",
+          "description": "Second participant handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "p2AvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Second participant avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview text of the most recent message.",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "lastMessageType": {
+          "type": "string",
+          "description": "Kind of latest message.",
+          "enum": ["text", "call", "share"]
+        },
+        "lastSenderUid": {
+          "type": "string",
+          "description": "UID of the sender of the latest message.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of the most recent message."
+        },
+        "unreadBy": {
+          "type": "array",
+          "description": "UIDs that currently have unread messages in this thread.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_\\-]+$"
+          },
+          "maxItems": 2
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "participantUids",
+        "p1Uid",
+        "p1Name",
+        "p1Username",
+        "p2Uid",
+        "p2Name",
+        "p2Username",
+        "lastMessageText",
+        "lastMessageType",
+        "lastSenderUid",
+        "lastMessageAt",
+        "unreadBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message or call event inside a TravelMate chat thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Message document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Parent chat thread ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the message sender.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Sender display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderUsername": {
+          "type": "string",
+          "description": "Sender handle.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "senderAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Sender avatar URL.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "msgType": {
+          "type": "string",
+          "description": "Message payload category.",
+          "enum": ["text", "call", "share"]
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text.",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "callMode": {
+          "type": "string",
+          "description": "Call media mode when msgType is call.",
+          "enum": ["video", "audio"]
+        },
+        "callStatus": {
+          "type": "string",
+          "description": "Outcome of the call event.",
+          "enum": ["started", "completed", "missed", "declined"]
+        },
+        "callDurationSec": {
+          "type": "number",
+          "description": "Duration in seconds for completed calls."
+        },
+        "shareTitle": {
+          "type": "string",
+          "description": "Optional shared card title.",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "shareRoute": {
+          "type": "string",
+          "description": "Optional internal app route for shared item.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "chatId",
+        "senderUid",
+        "senderName",
+        "senderUsername",
+        "msgType",
+        "text",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VideoCallSession": {
+      "title": "VideoCallSession",
+      "description": "WebRTC signaling session for direct video and audio calls between two travelers.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Call session document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Associated chat thread ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerUid": {
+          "type": "string",
+          "description": "UID of the caller.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerName": {
+          "type": "string",
+          "description": "Display name of the caller.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "callerUsername": {
+          "type": "string",
+          "description": "Handle of the caller.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "callerAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of the caller.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "calleeUid": {
+          "type": "string",
+          "description": "UID of the recipient.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "calleeName": {
+          "type": "string",
+          "description": "Display name of the recipient.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "calleeUsername": {
+          "type": "string",
+          "description": "Handle of the recipient.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "calleeAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of the recipient.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "mode": {
+          "type": "string",
+          "description": "Video or voice-only call mode.",
+          "enum": ["video", "audio"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current call state.",
+          "enum": ["ringing", "active", "ended", "declined", "missed"]
+        },
+        "offerSdp": {
+          "type": "string",
+          "description": "Serialized WebRTC SDP offer.",
+          "minLength": 0,
+          "maxLength": 24000
+        },
+        "answerSdp": {
+          "type": "string",
+          "description": "Serialized WebRTC SDP answer.",
+          "minLength": 0,
+          "maxLength": 24000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "chatId",
+        "callerUid",
+        "callerName",
+        "callerUsername",
+        "calleeUid",
+        "calleeName",
+        "calleeUsername",
+        "mode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IceCandidateEntry": {
+      "title": "IceCandidateEntry",
+      "description": "WebRTC ICE candidate exchanged between caller and callee.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Candidate document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "UID of the peer emitting this ICE candidate.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "candidate": {
+          "type": "string",
+          "description": "Serialized ICE candidate string.",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "sdpMid": {
+          "type": "string",
+          "description": "Media stream identification tag.",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "sdpMLineIndex": {
+          "type": "number",
+          "description": "Index of media description."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["id", "senderUid", "candidate", "createdAt"]
+    },
+    "ProfileMedia": {
+      "title": "ProfileMedia",
+      "description": "User-uploaded profile picture and cover photo stored separately from travelerDirectory to keep directory queries lightweight.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "avatarData": {
+          "type": "string",
+          "description": "Compressed base64 JPEG/PNG/WebP data URI for the user's profile picture.",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "coverData": {
+          "type": "string",
+          "description": "Compressed base64 JPEG/PNG/WebP data URI for the user's cover photo.",
+          "minLength": 0,
+          "maxLength": 240000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "StoryMeta": {
+      "title": "StoryMeta",
+      "description": "Lightweight story metadata document enabling cross-user discovery and owner-only visitor tracking without storing large base64 blobs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Story slide document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the story owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Display name of the story owner.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerUsername": {
+          "type": "string",
+          "description": "Handle of the story owner.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "ownerAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of the story owner.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "audience": {
+          "type": "string",
+          "description": "Visibility audience for the story.",
+          "enum": ["Public", "Friends", "Private"]
+        },
+        "allowedFriendUids": {
+          "type": "array",
+          "description": "Bounded list of follower and friend UIDs permitted to view Friends-scoped stories.",
+          "maxLength": 100
+        },
+        "mediaData": {
+          "type": "string",
+          "description": "Optional compressed image data URI for device-uploaded story photo or video poster.",
+          "maxLength": 300000
+        },
+        "caption": {
+          "type": "string",
+          "description": "Optional story caption.",
+          "maxLength": 280
+        },
+        "taggedHandles": {
+          "type": "array",
+          "description": "Up to 15 tagged TravelMate handles.",
+          "maxLength": 15
+        },
+        "mediaType": {
+          "type": "string",
+          "description": "Story media kind.",
+          "enum": ["image", "video"]
+        },
+        "mediaUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional remote HTTPS URL of the story media.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "location": {
+          "type": "string",
+          "description": "Optional location label.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "durationMs": {
+          "type": "number",
+          "description": "Story display duration in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["id", "ownerUid", "ownerName", "ownerUsername", "audience", "allowedFriendUids", "mediaType", "durationMs", "createdAt", "updatedAt"]
+    },
+    "StoryVisitor": {
+      "title": "StoryVisitor",
+      "description": "Individual visitor record created when another verified user views a story.",
+      "type": "object",
+      "properties": {
+        "storyId": {
+          "type": "string",
+          "description": "Parent story document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the visitor.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorName": {
+          "type": "string",
+          "description": "Display name of the visitor.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "visitorUsername": {
+          "type": "string",
+          "description": "Handle of the visitor.",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\.\\-]+$"
+        },
+        "visitorAvatarUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Avatar URL of the visitor.",
+          "minLength": 0,
+          "maxLength": 2048
+        },
+        "visitedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the visitor's view."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["storyId", "visitorUid", "visitorName", "visitorUsername", "visitedAt", "updatedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Owner-private block record preventing direct chat creation, messages, and call initiation between two users.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "fullName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "blockedUid", "createdAt"]
+    },
+    "BlockEdge": {
+      "title": "BlockEdge",
+      "description": "Pairwise server-verifiable block flag readable only by the two participants so signaling checks require zero Admin IAM.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 5, "maxLength": 128, "pattern": "^blk_[a-zA-Z0-9_\\-]+$" },
+        "p1Uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "p2Uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedBy": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "p1Uid", "p2Uid", "blockedBy", "updatedAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "Write-only moderation report submitted by a verified user against another account or piece of content.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "enum": ["spam", "harassment", "inappropriate", "impersonation", "scam", "other"] },
+        "details": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "contextType": { "type": "string", "enum": ["user", "message", "call", "post", "reel"] },
+        "contextId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["open"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "targetUid", "reason", "contextType", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Traveler profile settings and display preferences owned by userId."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Strictly owner-only PII document storing verified email and auth provider."
+    },
+    "/users/{userId}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/UserTrip" },
+      "description": "Personal trips saved, shared, or completed by an authenticated user."
+    },
+    "/users/{userId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendEntry" },
+      "description": "Owner-managed TravelMate friends list used to share Friends-scoped posts, reels, and completed trips."
+    },
+    "/users/{userId}/following/{targetUid}": {
+      "schema": { "$ref": "#/entities/FollowingEntry" },
+      "description": "List of travelers followed by userId."
+    },
+    "/users/{userId}/followers/{followerUid}": {
+      "schema": { "$ref": "#/entities/FollowerEntry" },
+      "description": "List of travelers following userId."
+    },
+    "/travelerDirectory/{userId}": {
+      "schema": { "$ref": "#/entities/TravelerDirectoryEntry" },
+      "description": "PII-free discoverable TravelMate traveler directory for finding trip buddies."
+    },
+    "/profileMedia/{userId}": {
+      "schema": { "$ref": "#/entities/ProfileMedia" },
+      "description": "Owner-written, get-only compressed profile and cover photos visible to verified TravelMate users for discoverable profiles."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/StoryMeta" },
+      "description": "Lightweight story metadata used for audience access and owner-only visitor tracking."
+    },
+    "/stories/{storyId}/visitors/{visitorUid}": {
+      "schema": { "$ref": "#/entities/StoryVisitor" },
+      "description": "Visitor log entries for a story; readable as a list only by the story owner."
+    },
+    "/emailLookup/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailLookupEntry" },
+      "description": "Privacy-preserving exact SHA-256 email hash lookup for inviting buddies without listing PII."
+    },
+    "/tripInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TripInvite" },
+      "description": "Trip buddy invitations and notifications shared between sender and recipient."
+    },
+    "/sharedTrips/{tripId}": {
+      "schema": { "$ref": "#/entities/SharedTrip" },
+      "description": "Collaborative trip snapshot shared across creator and invited/joined TravelMate buddies."
+    },
+    "/sharedTrips/{tripId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/SharedTripMember" },
+      "description": "Member roster for a shared trip so all co-buddies can see the creator and peers."
+    },
+    "/sharedFeed/{itemId}": {
+      "schema": { "$ref": "#/entities/SharedFeedItem" },
+      "description": "Public or Friends-only travel posts, reels, and completed trips shared across TravelMate travelers."
+    },
+    "/sharedFeed/{itemId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/SharedFeedLike" },
+      "description": "Per-user atomic like receipts for a readable sharedFeed item (one like per user)."
+    },
+    "/sharedFeed/{itemId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SharedFeedComment" },
+      "description": "Comments posted by verified users on a readable sharedFeed item."
+    },
+    "/sharedFeed/{itemId}/comments/{commentId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/SharedFeedCommentLike" },
+      "description": "Per-user atomic like receipts for a readable sharedFeed comment (one like per user)."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Two-party direct chat thread between verified TravelMate travelers."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages and call logs sent inside a TravelMate chat thread."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/VideoCallSession" },
+      "description": "WebRTC video and audio call signaling session between caller and callee."
+    },
+    "/calls/{callId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateEntry" },
+      "description": "Caller WebRTC ICE candidates for an active call session."
+    },
+    "/users/{userId}/blocked/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Strictly owner-private list of blocked traveler UIDs."
+    },
+    "/blockEdges/{edgeId}": {
+      "schema": { "$ref": "#/entities/BlockEdge" },
+      "description": "Pairwise block state readable only by the two participants for caller-scoped signaling authorization."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "Write-only user safety and abuse reports."
+    },
+    "/calls/{callId}/calleeCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateEntry" },
+      "description": "Callee WebRTC ICE candidates for an active call session."
+    }
+  }
+}

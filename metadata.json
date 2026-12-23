@@ -1,0 +1,6 @@
+{
+  "name": "TravelMate",
+  "description": "Your ultimate travel companion for itinerary planning, smart packing, budget tracking, and destination guides.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

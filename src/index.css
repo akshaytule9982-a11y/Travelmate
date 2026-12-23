@@ -1,0 +1,682 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    @apply bg-[#F8FAFF] text-[#1A1D29] dark:bg-slate-950 dark:text-slate-100 antialiased min-h-screen transition-colors duration-200;
+  }
+
+  .font-hand {
+    font-family: 'Caveat', cursive;
+  }
+
+  .font-editorial {
+    font-family: 'Playfair Display', Georgia, serif;
+  }
+}
+
+/* Custom scrollbar for clean UI */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* MapLibre 3D Globe Marker Occlusion & Blur Transition */
+.maplibregl-marker.maplibregl-marker-covered {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.globe-name-label {
+  user-select: none;
+  white-space: nowrap;
+  text-align: center;
+  pointer-events: auto;
+}
+
+.globe-label-inner {
+  display: inline-block;
+  user-select: none;
+  transform-origin: center center;
+  will-change: filter, opacity, transform;
+  transition: filter 0.08s ease-out, opacity 0.08s ease-out;
+}
+
+.globe-country-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background: rgba(10, 20, 35, 0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55), 0 0 10px rgba(56, 189, 248, 0.3);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.globe-country-badge:hover {
+  background: rgba(15, 23, 42, 0.95);
+  border-color: rgba(56, 189, 248, 0.7);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.7), 0 0 14px rgba(56, 189, 248, 0.6);
+}
+
+.globe-area-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 8px;
+  border-radius: 9999px;
+  background: rgba(30, 20, 50, 0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 0 10px rgba(245, 158, 11, 0.35);
+  color: #fef08a;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.globe-area-badge:hover {
+  background: rgba(45, 26, 80, 0.95);
+  border-color: rgba(251, 191, 36, 0.8);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.65), 0 0 14px rgba(245, 158, 11, 0.6);
+}
+
+/* Globe Journey Pins — Editorial Orbital Photo Medallions */
+.globe-journey-pin-container {
+  user-select: none;
+  cursor: pointer;
+  z-index: 4;
+}
+
+.globe-journey-pin-container:hover,
+.globe-journey-pin-container.is-selected {
+  z-index: 12;
+}
+
+.globe-highlight-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateY(-6px);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.globe-journey-pin-container:hover .globe-highlight-stack,
+.globe-journey-pin-container.is-selected .globe-highlight-stack {
+  transform: translateY(-10px);
+}
+
+.globe-highlight-halo {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  padding: 2.5px;
+  border-radius: 9999px;
+  background: conic-gradient(from 180deg at 50% 50%, #38bdf8, #818cf8, #f59e0b, #34d399, #38bdf8);
+  box-shadow:
+    0 0 18px rgba(56, 189, 248, 0.72),
+    0 6px 16px rgba(2, 6, 23, 0.75);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease;
+}
+
+.globe-journey-pin-container:hover .globe-highlight-halo {
+  transform: scale(1.14);
+  box-shadow:
+    0 0 26px rgba(56, 189, 248, 0.95),
+    0 0 42px rgba(245, 158, 11, 0.42),
+    0 10px 22px rgba(2, 6, 23, 0.85);
+}
+
+.globe-journey-pin-container.is-selected .globe-highlight-halo {
+  transform: scale(1.18);
+  background: conic-gradient(from 0deg at 50% 50%, #fde047, #38bdf8, #34d399, #fbbf24, #fde047);
+  box-shadow:
+    0 0 28px rgba(251, 191, 36, 0.9),
+    0 0 48px rgba(56, 189, 248, 0.65),
+    0 10px 24px rgba(2, 6, 23, 0.9);
+}
+
+.globe-highlight-thumb {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 2px solid #020617;
+  background: #0f172a;
+}
+
+.globe-highlight-spire {
+  width: 2px;
+  height: 10px;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.95), rgba(56, 189, 248, 0.45));
+  margin-top: -1px;
+}
+
+.globe-highlight-anchor {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #ffffff 0%, #38bdf8 55%, transparent 72%);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.95);
+  margin-top: -2px;
+}
+
+.globe-highlight-nameplate {
+  margin-top: 3px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.84);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.72);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.globe-journey-pin-container:hover .globe-highlight-nameplate,
+.globe-journey-pin-container.is-selected .globe-highlight-nameplate,
+.globe-journey-pin-container.is-new-highlight .globe-highlight-nameplate {
+  background: rgba(15, 23, 42, 0.96);
+  border-color: rgba(52, 211, 153, 0.85);
+  color: #ffffff;
+}
+
+.globe-journey-pin-container.is-new-highlight {
+  z-index: 16;
+}
+
+.globe-journey-pin-container.is-new-highlight .globe-highlight-halo {
+  background: conic-gradient(from 0deg at 50% 50%, #34d399, #38bdf8, #fde047, #34d399);
+  box-shadow:
+    0 0 26px rgba(52, 211, 153, 0.95),
+    0 0 46px rgba(56, 189, 248, 0.7),
+    0 10px 24px rgba(2, 6, 23, 0.9);
+  animation: globe-highlight-beacon 2s ease-in-out infinite;
+}
+
+@keyframes globe-highlight-beacon {
+  0%, 100% {
+    transform: scale(1.06);
+  }
+  50% {
+    transform: scale(1.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .globe-highlight-stack,
+  .globe-highlight-halo,
+  .globe-highlight-nameplate,
+  .globe-journey-pin-container.is-new-highlight .globe-highlight-halo {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Milky Way Galactic Band & Orbital Star Chain */
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spin-reverse-slow {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes pulse-stellar {
+  0%, 100% {
+    opacity: 0.75;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+@keyframes star-twinkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.3);
+  }
+}
+
+@keyframes milkyway-drift {
+  0%, 100% {
+    transform: rotate(-25deg) translateY(-15px) scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: rotate(-27deg) translateY(15px) scale(1.04);
+    opacity: 0.95;
+  }
+}
+
+.milkyway-galaxy-band {
+  animation: milkyway-drift 26s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.orbital-chain-ring-1 {
+  animation: spin-slow 80s linear infinite;
+  will-change: transform;
+}
+
+.orbital-chain-ring-2 {
+  animation: spin-reverse-slow 110s linear infinite;
+  will-change: transform;
+}
+
+.stellar-node {
+  animation: pulse-stellar 3.5s ease-in-out infinite;
+}
+
+.twinkle-star {
+  animation: star-twinkle 4s ease-in-out infinite;
+}
+
+@keyframes hold-progress-bar {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+.animate-hold-fill {
+  animation: hold-progress-bar 2000ms linear forwards;
+}
+
+/* =========================================================
+   GLOBAL APP-WIDE DARK THEME (active when <html class="dark">)
+   Explicit dark:* utility classes take precedence via :not([class*="dark:..."])
+   ========================================================= */
+html.dark {
+  color-scheme: dark;
+}
+
+@layer base {
+  html.dark *,
+  html.dark ::before,
+  html.dark ::after {
+    border-color: #1e293b;
+  }
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Form inputs / textareas / selects */
+html.dark input:not(.bg-transparent):not([class*="bg-white/"]):not([class*="bg-[#"]):not([class*="dark:bg-"]),
+html.dark textarea:not(.bg-transparent):not([class*="bg-white/"]):not([class*="bg-[#"]):not([class*="dark:bg-"]),
+html.dark select:not(.bg-transparent):not([class*="bg-white/"]):not([class*="bg-[#"]):not([class*="dark:bg-"]) {
+  background-color: #1e293b;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #64748b;
+}
+
+/* Primary Light Page Canvas -> Deep Slate 950 */
+html.dark .bg-\[\#F8FAFF\]:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F7F8FA\]:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F0F3F8\]:not([class*="dark:bg-"]),
+html.dark .bg-\[\#EEF2F6\]:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F2F2F2\]:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F0F0F0\]:not([class*="dark:bg-"]),
+html.dark .bg-slate-50:not([class*="dark:bg-"]),
+html.dark .bg-gray-50:not([class*="dark:bg-"]) {
+  background-color: #020617;
+}
+
+html.dark .bg-slate-50\/80:not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/70:not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/60:not([class*="dark:bg-"]),
+html.dark .bg-slate-50\/40:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F8FAFF\]\/70:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F8FAFF\]\/60:not([class*="dark:bg-"]) {
+  background-color: rgba(15, 23, 42, 0.72);
+}
+
+/* Cards, Headers, Modals, Sheets -> Elevated Slate 900 */
+html.dark .bg-white:not([class*="dark:bg-"]) {
+  background-color: #0f172a;
+}
+
+html.dark .bg-white\/95:not([class*="dark:bg-"]) {
+  background-color: rgba(15, 23, 42, 0.95);
+}
+html.dark .bg-white\/90:not([class*="dark:bg-"]) {
+  background-color: rgba(15, 23, 42, 0.9);
+}
+html.dark .bg-white\/80:not([class*="dark:bg-"]) {
+  background-color: rgba(15, 23, 42, 0.82);
+}
+html.dark .bg-white\/60:not([class*="dark:bg-"]) {
+  background-color: rgba(15, 23, 42, 0.65);
+}
+
+/* Secondary Chips, Pills & Hover Surfaces -> Slate 800 */
+html.dark .bg-slate-100:not([class*="dark:bg-"]),
+html.dark .bg-gray-100:not([class*="dark:bg-"]),
+html.dark .bg-slate-100\/80:not([class*="dark:bg-"]),
+html.dark .bg-\[\#E6EAF2\]:not([class*="dark:bg-"]) {
+  background-color: #1e293b;
+}
+
+html.dark .bg-slate-200:not([class*="dark:bg-"]),
+html.dark .bg-slate-200\/80:not([class*="dark:bg-"]),
+html.dark .bg-gray-200:not([class*="dark:bg-"]),
+html.dark .bg-slate-300:not([class*="dark:bg-"]),
+html.dark .bg-gray-300:not([class*="dark:bg-"]) {
+  background-color: #334155;
+}
+
+/* Selected Dark Pills / Buttons inside light screens (keep crisp distinction vs #0f172a) */
+html.dark .bg-\[\#1A1D29\]:not([class*="dark:bg-"]) {
+  background-color: #1e293b;
+}
+html.dark .bg-black:not([class*="dark:bg-"]) {
+  background-color: #0072ff;
+}
+
+/* Hover States */
+html.dark .hover\:bg-white:not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-slate-50:not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-gray-50:not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-\[\#F8FAFF\]:not([class*="dark:hover:bg-"]):hover {
+  background-color: #1e293b;
+}
+html.dark .hover\:bg-slate-100:not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-gray-100:not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-gray-200:not([class*="dark:hover:bg-"]):hover,
+html.dark .hover\:bg-slate-200:not([class*="dark:hover:bg-"]):hover {
+  background-color: #334155;
+}
+
+/* Disabled Controls */
+html.dark .disabled\:bg-gray-200:disabled,
+html.dark .disabled\:bg-gray-300:disabled,
+html.dark .disabled\:bg-slate-200:disabled {
+  background-color: #1e293b;
+  color: #64748b;
+}
+
+/* Borders & Dividers */
+html.dark .border-\[\#E6EAF2\]:not([class*="dark:border-"]),
+html.dark .border-slate-200:not([class*="dark:border-"]),
+html.dark .border-slate-200\/90:not([class*="dark:border-"]),
+html.dark .border-slate-200\/80:not([class*="dark:border-"]),
+html.dark .border-slate-200\/70:not([class*="dark:border-"]),
+html.dark .border-slate-200\/60:not([class*="dark:border-"]),
+html.dark .border-slate-100:not([class*="dark:border-"]),
+html.dark .border-slate-100\/80:not([class*="dark:border-"]),
+html.dark .border-gray-100:not([class*="dark:border-"]),
+html.dark .border-gray-200:not([class*="dark:border-"]),
+html.dark .border-\[\#F8FAFF\]:not([class*="dark:border-"]),
+html.dark .border-\[\#F0F3F8\]:not([class*="dark:border-"]) {
+  border-color: #1e293b;
+}
+html.dark .border-slate-300:not([class*="dark:border-"]),
+html.dark .border-gray-300:not([class*="dark:border-"]),
+html.dark .border-\[\#CBD5E1\]:not([class*="dark:border-"]) {
+  border-color: #334155;
+}
+html.dark .border-black:not([class*="dark:border-"]),
+html.dark .border-\[\#1A1D29\]:not([class*="dark:border-"]) {
+  border-color: #38bdf8;
+}
+html.dark .divide-slate-100 > :not(:last-child),
+html.dark .divide-gray-100 > :not(:last-child),
+html.dark .divide-slate-200 > :not(:last-child) {
+  border-color: #1e293b;
+}
+
+/* Primary & Secondary Text Colors */
+html.dark .text-\[\#1A1D29\]:not([class*="dark:text-"]),
+html.dark .text-\[\#0B2D3A\]:not([class*="dark:text-"]),
+html.dark .text-\[\#0B0E14\]:not([class*="dark:text-"]),
+html.dark .text-\[\#090B10\]:not([class*="dark:text-"]),
+html.dark .text-\[\#0F172A\]:not([class*="dark:text-"]),
+html.dark .text-slate-950:not([class*="dark:text-"]),
+html.dark .text-slate-900:not([class*="dark:text-"]),
+html.dark .text-slate-800:not([class*="dark:text-"]),
+html.dark .text-gray-900:not([class*="dark:text-"]),
+html.dark .text-gray-800:not([class*="dark:text-"]),
+html.dark .text-black:not([class*="dark:text-"]) {
+  color: #f1f5f9;
+}
+
+html.dark .text-slate-700:not([class*="dark:text-"]),
+html.dark .text-gray-700:not([class*="dark:text-"]),
+html.dark .text-\[\#4A5568\]:not([class*="dark:text-"]) {
+  color: #cbd5e1;
+}
+
+html.dark .text-slate-600:not([class*="dark:text-"]),
+html.dark .text-gray-600:not([class*="dark:text-"]),
+html.dark .text-\[\#64748B\]:not([class*="dark:text-"]) {
+  color: #94a3b8;
+}
+
+html.dark .text-\[\#8B93A5\]:not([class*="dark:text-"]),
+html.dark .text-slate-500:not([class*="dark:text-"]),
+html.dark .text-gray-500:not([class*="dark:text-"]),
+html.dark .text-\[\#8E8E93\]:not([class*="dark:text-"]) {
+  color: #94a3b8;
+}
+
+/* Soft Colored Tint Badges & Feature Tiles -> Deep Translucent Tints */
+html.dark .bg-blue-50:not([class*="dark:bg-"]),
+html.dark .bg-blue-100:not([class*="dark:bg-"]),
+html.dark .bg-\[\#E3F2FD\]:not([class*="dark:bg-"]) {
+  background-color: rgba(59, 130, 246, 0.16);
+}
+html.dark .bg-sky-50:not([class*="dark:bg-"]),
+html.dark .bg-cyan-50:not([class*="dark:bg-"]) {
+  background-color: rgba(14, 165, 233, 0.16);
+}
+html.dark .bg-teal-50:not([class*="dark:bg-"]),
+html.dark .bg-teal-50\/50:not([class*="dark:bg-"]),
+html.dark .bg-\[\#E6F4F1\]:not([class*="dark:bg-"]) {
+  background-color: rgba(20, 184, 166, 0.16);
+}
+html.dark .bg-emerald-50:not([class*="dark:bg-"]),
+html.dark .bg-green-50:not([class*="dark:bg-"]),
+html.dark .bg-\[\#E8F5E9\]:not([class*="dark:bg-"]) {
+  background-color: rgba(16, 185, 129, 0.16);
+}
+html.dark .bg-amber-50:not([class*="dark:bg-"]),
+html.dark .bg-yellow-50:not([class*="dark:bg-"]),
+html.dark .bg-\[\#FFF7D6\]:not([class*="dark:bg-"]) {
+  background-color: rgba(245, 158, 11, 0.16);
+}
+html.dark .bg-orange-50:not([class*="dark:bg-"]) {
+  background-color: rgba(249, 115, 22, 0.16);
+}
+html.dark .bg-red-50:not([class*="dark:bg-"]),
+html.dark .bg-rose-50:not([class*="dark:bg-"]),
+html.dark .bg-pink-50:not([class*="dark:bg-"]) {
+  background-color: rgba(239, 68, 68, 0.16);
+}
+html.dark .bg-purple-50:not([class*="dark:bg-"]),
+html.dark .bg-indigo-50:not([class*="dark:bg-"]),
+html.dark .bg-\[\#F3E8FF\]:not([class*="dark:bg-"]) {
+  background-color: rgba(139, 92, 246, 0.16);
+}
+
+/* Deep Tint Text -> Bright Readable Tones */
+html.dark .text-blue-700:not([class*="dark:text-"]),
+html.dark .text-sky-700:not([class*="dark:text-"]),
+html.dark .text-cyan-700:not([class*="dark:text-"]) {
+  color: #7dd3fc;
+}
+html.dark .text-teal-700:not([class*="dark:text-"]),
+html.dark .text-teal-800:not([class*="dark:text-"]),
+html.dark .text-emerald-700:not([class*="dark:text-"]),
+html.dark .text-emerald-900:not([class*="dark:text-"]) {
+  color: #6ee7b7;
+}
+html.dark .text-amber-700:not([class*="dark:text-"]),
+html.dark .text-amber-800:not([class*="dark:text-"]),
+html.dark .text-amber-900:not([class*="dark:text-"]),
+html.dark .text-orange-700:not([class*="dark:text-"]) {
+  color: #fcd34d;
+}
+html.dark .text-red-700:not([class*="dark:text-"]),
+html.dark .text-rose-700:not([class*="dark:text-"]),
+html.dark .text-pink-700:not([class*="dark:text-"]) {
+  color: #fda4af;
+}
+html.dark .text-purple-700:not([class*="dark:text-"]),
+html.dark .text-indigo-700:not([class*="dark:text-"]) {
+  color: #c4b5fd;
+}
+
+/* Soft Colored Tint Borders -> Translucent Dark Borders */
+html.dark .border-blue-200:not([class*="dark:border-"]),
+html.dark .border-blue-50:not([class*="dark:border-"]) {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+html.dark .border-teal-200:not([class*="dark:border-"]),
+html.dark .border-teal-50:not([class*="dark:border-"]),
+html.dark .border-emerald-200:not([class*="dark:border-"]),
+html.dark .border-emerald-50:not([class*="dark:border-"]),
+html.dark .border-cyan-200:not([class*="dark:border-"]),
+html.dark .border-cyan-50:not([class*="dark:border-"]) {
+  border-color: rgba(20, 184, 166, 0.35);
+}
+html.dark .border-amber-200:not([class*="dark:border-"]),
+html.dark .border-orange-200:not([class*="dark:border-"]) {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+html.dark .border-rose-200:not([class*="dark:border-"]),
+html.dark .border-red-50:not([class*="dark:border-"]),
+html.dark .border-pink-200:not([class*="dark:border-"]) {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+html.dark .border-purple-200:not([class*="dark:border-"]),
+html.dark .border-indigo-200:not([class*="dark:border-"]) {
+  border-color: rgba(139, 92, 246, 0.35);
+}
+
+/* Hide scrollbars cleanly for Instagram-style horizontal stories & carousels */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes igHeartBurst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+  42% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+  70% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.25);
+  }
+}
+
+.ig-heart-burst {
+  animation: igHeartBurst 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes igFloatReaction {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.6);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-20px) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-150px) scale(0.95);
+  }
+}
+
+.ig-float-reaction {
+  animation: igFloatReaction 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ig-heart-burst,
+  .ig-float-reaction {
+    animation-duration: 0.2s !important;
+  }
+}
+
+
