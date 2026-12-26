@@ -22,6 +22,7 @@ Without these variables, TravelMate uses per-instance memory limits and `/api/re
    - `supabase/migrations/20261223_phase31_reporting_outbox.sql`
    - `supabase/migrations/20261223_phase32_admin_moderation.sql`
    - `supabase/migrations/20261224_phase33_enforcement_lifecycle.sql`
+   - `supabase/migrations/20261226_phase352_reports_idempotency_unique.sql` *(required non-partial unique constraint for PostgREST `?on_conflict=idempotency_key`)*
 2. Set server-side env vars (never use `VITE_*` prefixes):
    ```bash
    CREDENTIALS_STORE_URL="https://<your-project>.supabase.co"

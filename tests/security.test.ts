@@ -3609,4 +3609,262 @@ describe('TravelMate Phase 2 Security Suite', () => {
     assert.equal(pkg.overrides['es-toolkit'], '^1.53.1')
     assert.equal(pkg.overrides.ws, '8.23.2')
   })
+
+  it('35. Phase 3.5.2: verifies moderation_reports ON CONFLICT idempotency contract (duplicate, distinct, NULL keys), moderation_user_actions 409 contract, and migration safety invariants', async () => {
+    const reportsById = new Map<string, any>()
+    const userActionKeys = new Set<string>()
+    let sawReportOnConflict = false
+    let sawActionOnConflict = false
+
+    const mockPg = http.createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+      const table = parsed.pathname.replace(/^\/rest\/v1\//, '')
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.from(c))
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const body = raw ? JSON.parse(raw) : null
+
+      if (table === 'moderation_reports') {
+        if (req.method === 'POST') {
+          if (parsed.searchParams.get('on_conflict') === 'idempotency_key') {
+            sawReportOnConflict = true
+          }
+          // Non-partial UNIQUE semantics: multiple NULLs permitted; duplicate non-null returns []
+          if (body.idempotency_key !== null && body.idempotency_key !== undefined) {
+            const existing = Array.from(reportsById.values()).find(
+              (r) => r.idempotency_key === body.idempotency_key
+            )
+            if (existing) {
+              res.statusCode = 201
+              res.end(JSON.stringify([]))
+              return
+            }
+          }
+          reportsById.set(body.report_id, { version: 1, ...body })
+          res.statusCode = 201
+          res.end(JSON.stringify([{ version: 1, ...body }]))
+          return
+        }
+        if (req.method === 'GET') {
+          const idem = (parsed.searchParams.get('idempotency_key') || '').replace(/^eq\./, '')
+          const list = idem
+            ? Array.from(reportsById.values()).filter((r) => r.idempotency_key === idem)
+            : []
+          res.statusCode = 200
+          res.end(JSON.stringify(list))
+          return
+        }
+        if (req.method === 'PATCH') {
+          const id = (parsed.searchParams.get('report_id') || '').replace(/^eq\./, '')
+          const existing = reportsById.get(id)
+          if (!existing) {
+            res.statusCode = 200
+            res.end(JSON.stringify([]))
+            return
+          }
+          const updated = { ...existing, ...body }
+          reportsById.set(id, updated)
+          res.statusCode = 200
+          res.end(JSON.stringify([updated]))
+          return
+        }
+      }
+
+      if (table === 'moderation_audit_log' && req.method === 'POST') {
+        res.statusCode = 201
+        res.end('')
+        return
+      }
+
+      if (table === 'moderation_user_actions' && req.method === 'POST') {
+        if (parsed.searchParams.has('on_conflict')) {
+          sawActionOnConflict = true
+        }
+        if (body.idempotency_key) {
+          if (userActionKeys.has(body.idempotency_key)) {
+            res.statusCode = 409
+            res.end(JSON.stringify({ code: '23505', message: 'duplicate key value violates unique constraint' }))
+            return
+          }
+          userActionKeys.add(body.idempotency_key)
+        }
+        res.statusCode = 201
+        res.end('')
+        return
+      }
+
+      res.statusCode = 404
+      res.end(JSON.stringify({ error: 'Not found' }))
+    })
+
+    await new Promise<void>((resolve) => mockPg.listen(0, '127.0.0.1', () => resolve()))
+    const pgUrl = `http://127.0.0.1:${(mockPg.address() as any).port}`
+
+    try {
+      const reportStore = new PostgresRestModerationReportStore(pgUrl, 'test-key')
+      const baseReport = (id: string, caseRef: string, idemKey: string | null) => ({
+        reportId: id,
+        caseRef,
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        targetId: 'post_1',
+        reason: 'spam' as const,
+        contextType: 'post' as const,
+        contextId: 'post_1',
+        evidenceRef: 'post:post_1',
+        details: 'spam test',
+        reviewStatus: 'pending' as const,
+        severity: 'low' as const,
+        assignedAdminUid: null,
+        idempotencyKey: idemKey as any,
+        duplicateOfReportId: null,
+        suspiciousFlag: false,
+        suspiciousReason: null,
+        createdAtIso: '2026-12-26T00:00:00.000Z',
+        updatedAtIso: '2026-12-26T00:00:00.000Z',
+      })
+
+      // 1. First report with key_A inserts using ?on_conflict=idempotency_key
+      const r1 = await reportStore.upsertReport(baseReport('rpt_a1', 'CASE-20261226-AAA00001', 'key_A'))
+      assert.equal(r1.ok, true)
+      assert.equal(r1.duplicate, false)
+      assert.equal(sawReportOnConflict, true)
+
+      // 2. Duplicate report with key_A resolves to the existing report reference
+      const r2 = await reportStore.upsertReport(baseReport('rpt_a2', 'CASE-20261226-AAA00002', 'key_A'))
+      assert.equal(r2.ok, true)
+      assert.equal(r2.duplicate, true)
+      assert.equal(r2.stored.reportId, 'rpt_a1')
+      assert.equal(r2.stored.caseRef, 'CASE-20261226-AAA00001')
+
+      // 2b. Direct concurrent POST ?on_conflict=idempotency_key also preserves single row
+      const raceRes = await fetch(`${pgUrl}/rest/v1/moderation_reports?on_conflict=idempotency_key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=representation' },
+        body: JSON.stringify({ report_id: 'rpt_a_race', idempotency_key: 'key_A' }),
+      })
+      assert.equal(raceRes.status, 201)
+      assert.deepEqual(await raceRes.json(), [])
+      assert.equal(reportsById.has('rpt_a_race'), false)
+
+      // 3. Distinct key_B creates a distinct report
+      const r3 = await reportStore.upsertReport(baseReport('rpt_b1', 'CASE-20261226-BBB00001', 'key_B'))
+      assert.equal(r3.ok, true)
+      assert.equal(r3.duplicate, false)
+      assert.equal(r3.stored.reportId, 'rpt_b1')
+
+      // 4. Multiple NULL idempotency keys remain distinct and do NOT collide
+      const n1 = await reportStore.upsertReport(baseReport('rpt_null_1', 'CASE-20261226-NUL00001', null))
+      const n2 = await reportStore.upsertReport(baseReport('rpt_null_2', 'CASE-20261226-NUL00002', null))
+      assert.equal(n1.duplicate, false)
+      assert.equal(n2.duplicate, false)
+      assert.equal(reportsById.size, 4)
+
+      // 5. moderation_user_actions POST does NOT use ?on_conflict= and surfaces 409 as CONFLICT
+      reportsById.set('rpt_act', {
+        report_id: 'rpt_act',
+        case_ref: 'CASE-20261226-ACT00001',
+        reporter_uid: 'alice',
+        target_uid: 'bob',
+        target_id: 'post_1',
+        reason: 'spam',
+        context_type: 'post',
+        context_id: 'post_1',
+        evidence_ref: 'post:post_1',
+        details: 'spam',
+        review_status: 'pending',
+        severity: 'low',
+        version: 1,
+        created_at: '2026-12-26T00:00:00.000Z',
+        updated_at: '2026-12-26T00:00:00.000Z',
+      })
+      const adminStore = new PostgresRestAdminModerationStore(pgUrl, 'test-key')
+      await adminStore.applyReportMutation({
+        reportId: 'rpt_act',
+        expectedVersion: 1,
+        patch: { reviewStatus: 'resolved', enforcementAction: 'content_removed', resolvedAtIso: '2026-12-26T00:01:00.000Z' },
+        audit: {
+          reportId: 'rpt_act',
+          eventScope: 'enforcement',
+          actorUid: 'mod_sr',
+          targetUid: 'bob',
+          caseRef: 'CASE-20261226-ACT00001',
+          action: 'enforcement_requested',
+          previousStatus: 'pending',
+          newStatus: 'resolved',
+          notes: 'test',
+          createdAtIso: '2026-12-26T00:01:00.000Z',
+        },
+        userAction: {
+          actionId: 'act_1',
+          reportId: 'rpt_act',
+          targetUid: 'bob',
+          targetType: 'post',
+          targetId: 'post_1',
+          actionType: 'content_removed',
+          reason: 'spam',
+          actorUid: 'mod_sr',
+          expiresAtIso: null,
+          status: 'active',
+          enforcementStatus: 'requested',
+          idempotencyKey: 'enf_key_1',
+          createdAtIso: '2026-12-26T00:01:00.000Z',
+        },
+      })
+      assert.equal(sawActionOnConflict, false)
+      await assert.rejects(
+        () =>
+          adminStore.applyReportMutation({
+            reportId: 'rpt_act',
+            expectedVersion: 2,
+            patch: { reviewStatus: 'resolved' },
+            audit: {
+              reportId: 'rpt_act',
+              eventScope: 'enforcement',
+              actorUid: 'mod_sr',
+              targetUid: 'bob',
+              caseRef: 'CASE-20261226-ACT00001',
+              action: 'enforcement_requested',
+              previousStatus: 'resolved',
+              newStatus: 'resolved',
+              notes: 'dup',
+              createdAtIso: '2026-12-26T00:02:00.000Z',
+            },
+            userAction: {
+              actionId: 'act_2',
+              reportId: 'rpt_act',
+              targetUid: 'bob',
+              targetType: 'post',
+              targetId: 'post_1',
+              actionType: 'content_removed',
+              reason: 'spam',
+              actorUid: 'mod_sr',
+              expiresAtIso: null,
+              status: 'active',
+              enforcementStatus: 'requested',
+              idempotencyKey: 'enf_key_1',
+              createdAtIso: '2026-12-26T00:02:00.000Z',
+            },
+          }),
+        (err: any) => err?.code === 'CONFLICT' && err?.status === 409
+      )
+    } finally {
+      mockPg.close()
+    }
+
+    // 6. Verify Phase 3.5.2 SQL migration safety invariants
+    const migSql = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261226_phase352_reports_idempotency_unique.sql'),
+      'utf8'
+    )
+    assert.ok(migSql.includes('having count(*) > 1'))
+    assert.ok(migSql.includes('raise exception'))
+    assert.ok(migSql.includes('add constraint moderation_reports_idempotency_key_key'))
+    assert.ok(migSql.includes('unique (idempotency_key)'))
+    assert.ok(migSql.includes('alter table public.moderation_reports enable row level security'))
+    assert.ok(migSql.includes('revoke all on table public.moderation_reports from anon, authenticated'))
+    assert.equal(/\b(delete\s+from|truncate|update\s+public\.)\b/i.test(migSql), false)
+    assert.equal(/alter\s+table\s+public\.moderation_user_actions/i.test(migSql), false)
+  })
 })
