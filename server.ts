@@ -46,6 +46,8 @@ import {
   isAuthorizedReadinessRequest,
   toPublicReadinessSummary,
 } from './server/readiness.ts';
+import { createReportingRouter } from './server/reporting.ts';
+import { createAdminModerationRouter } from './server/adminModeration.ts';
 
 type ResolvedRouteContext = {
   singleFacts?: RouteFacts;
@@ -1086,6 +1088,12 @@ app.post('/api/safety/invalidate-block', requireVerifiedFirebaseAuth, async (req
   invalidateBlockEdgeCache(user.uid, targetUid);
   return res.json({ ok: true });
 });
+
+// Phase 3.1: Trust, Safety & Reporting endpoints (/api/reports, /api/admin/reports/*)
+app.use('/api', createReportingRouter());
+
+// Phase 3.2: Protected Human Moderator Dashboard API (/api/admin/moderation/*)
+app.use('/api/admin/moderation', createAdminModerationRouter());
 
 // Apply optional Bearer auth verification across AI and proxy routes:
 // - Malformed/invalid/expired tokens are rejected immediately with 401.

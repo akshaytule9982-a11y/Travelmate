@@ -7,6 +7,7 @@ export interface RateLimitResult {
   resetAt: number
   retryAfterSec: number
   degraded?: boolean
+  serviceUnavailable?: boolean
 }
 
 export interface RateLimitStore {
@@ -106,6 +107,8 @@ const CRITICAL_DEGRADED_PREFIXES = [
   'ai_user',
   'ai_ip',
   'ai_guest_ip',
+  'reports_user_',
+  'admin_mod',
 ]
 
 function isCriticalRateLimitKey(key: string): boolean {
@@ -123,6 +126,7 @@ export class RedisRestRateLimitStore implements RateLimitStore {
   private readonly token: string
   private readonly fallback: InMemoryRateLimitStore
   private readonly degradedFactor: number
+  private readonly failClosedInProduction: boolean
   private lastWarnAtMs = 0
   private degradedCalls = 0
   private totalCalls = 0
@@ -131,20 +135,30 @@ export class RedisRestRateLimitStore implements RateLimitStore {
     baseUrl: string,
     token: string,
     fallback = new InMemoryRateLimitStore(),
-    options?: { degradedFactor?: number }
+    options?: { degradedFactor?: number; failClosedInProduction?: boolean }
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '')
     this.token = token
     this.fallback = fallback
     const rawFactor = options?.degradedFactor ?? 0.5
     this.degradedFactor = Math.min(1, Math.max(0.1, rawFactor))
+    this.failClosedInProduction =
+      options?.failClosedInProduction ??
+      (process.env.NODE_ENV === 'production' ||
+        String(process.env.REQUIRE_PRODUCTION_READINESS || '').toLowerCase() === 'true')
   }
 
-  getStats(): { totalCalls: number; degradedCalls: number; degradedFactor: number } {
+  getStats(): {
+    totalCalls: number
+    degradedCalls: number
+    degradedFactor: number
+    failClosedInProduction: boolean
+  } {
     return {
       totalCalls: this.totalCalls,
       degradedCalls: this.degradedCalls,
       degradedFactor: this.degradedFactor,
+      failClosedInProduction: this.failClosedInProduction,
     }
   }
 
@@ -153,12 +167,16 @@ export class RedisRestRateLimitStore implements RateLimitStore {
     return Math.max(1, Math.floor(limit * this.degradedFactor))
   }
 
-  private logDegraded(): void {
+  private logDegraded(failClosed: boolean): void {
     this.degradedCalls += 1
     const now = Date.now()
     if (now - this.lastWarnAtMs >= 30_000) {
       this.lastWarnAtMs = now
-      console.warn('[rate-limit] Redis REST unavailable; enforcing stricter local fallback quotas.')
+      console.warn(
+        failClosed
+          ? '[rate-limit] Redis REST unavailable in production; failing closed (503) for critical routes.'
+          : '[rate-limit] Redis REST unavailable; enforcing stricter local fallback quotas.'
+      )
     }
   }
 
@@ -174,7 +192,14 @@ export class RedisRestRateLimitStore implements RateLimitStore {
     })
     if (!res.ok) throw new Error(`Redis REST HTTP ${res.status}`)
     const data = await res.json()
-    if (!Array.isArray(data)) throw new Error('Invalid Redis REST response')
+    if (!Array.isArray(data) || data.length !== commands.length) {
+      throw new Error('Invalid Redis REST response shape')
+    }
+    for (const entry of data) {
+      if (!entry || typeof entry !== 'object' || 'error' in entry) {
+        throw new Error('Redis REST command-level error')
+      }
+    }
     return data
   }
 
@@ -194,7 +219,11 @@ export class RedisRestRateLimitStore implements RateLimitStore {
         ['INCR', bucketKey],
         ['EXPIRE', bucketKey, ttlSec, 'NX'],
       ])
-      const count = Number(payload?.[0]?.result) || 1
+      const rawCount = Number(payload?.[0]?.result)
+      if (!Number.isFinite(rawCount) || rawCount < 1) {
+        throw new Error('Invalid Redis INCR count')
+      }
+      const count = Math.floor(rawCount)
       const resetAt = (windowId + 1) * windowMs
       const allowed = count <= limit
       return {
@@ -206,7 +235,19 @@ export class RedisRestRateLimitStore implements RateLimitStore {
         degraded: false,
       }
     } catch {
-      this.logDegraded()
+      const shouldFailClosed = this.failClosedInProduction && isCriticalRateLimitKey(key)
+      this.logDegraded(shouldFailClosed)
+      if (shouldFailClosed) {
+        return {
+          allowed: false,
+          limit,
+          remaining: 0,
+          resetAt: now + 15_000,
+          retryAfterSec: 15,
+          degraded: true,
+          serviceUnavailable: true,
+        }
+      }
       const strictLimit = this.effectiveFallbackLimit(key, limit)
       const res = await this.fallback.increment(key, windowMs, strictLimit)
       return { ...res, degraded: true }
@@ -220,7 +261,10 @@ export class RedisRestRateLimitStore implements RateLimitStore {
     const bucketKey = `tm:rl:${key}:${windowId}`
     try {
       const raw = await this.command(['GET', bucketKey])
-      const count = raw === null || raw === undefined ? 0 : Number(raw) || 0
+      const count = raw === null || raw === undefined ? 0 : Number(raw)
+      if (!Number.isFinite(count) || count < 0) {
+        throw new Error('Invalid Redis GET count')
+      }
       const resetAt = (windowId + 1) * windowMs
       const allowed = count < limit
       return {
@@ -232,7 +276,19 @@ export class RedisRestRateLimitStore implements RateLimitStore {
         degraded: false,
       }
     } catch {
-      this.logDegraded()
+      const shouldFailClosed = this.failClosedInProduction && isCriticalRateLimitKey(key)
+      this.logDegraded(shouldFailClosed)
+      if (shouldFailClosed) {
+        return {
+          allowed: false,
+          limit,
+          remaining: 0,
+          resetAt: now + 15_000,
+          retryAfterSec: 15,
+          degraded: true,
+          serviceUnavailable: true,
+        }
+      }
       const strictLimit = this.effectiveFallbackLimit(key, limit)
       const res = await this.fallback.peek(key, strictLimit)
       return { ...res, degraded: true }
@@ -336,6 +392,21 @@ export const RATE_LIMIT_POLICIES = {
     limit: readEnvInt('RATE_LIMIT_AUTH_FAIL_IP', 40, 5, 500),
     windowMs: readEnvInt('RATE_LIMIT_AUTH_WINDOW_MS', 5 * 60_000, 30_000, 3600_000),
   }),
+  reportsPerHour: (): RateLimitPolicy => ({
+    name: 'reports_user_hour',
+    limit: readEnvInt('RATE_LIMIT_REPORTS_PER_HOUR', 10, 1, 200),
+    windowMs: 60 * 60_000,
+  }),
+  reportsPerDay: (): RateLimitPolicy => ({
+    name: 'reports_user_day',
+    limit: readEnvInt('RATE_LIMIT_REPORTS_PER_DAY', 30, 3, 500),
+    windowMs: 24 * 60 * 60_000,
+  }),
+  adminModeration: (): RateLimitPolicy => ({
+    name: 'admin_mod_user',
+    limit: readEnvInt('RATE_LIMIT_ADMIN_MOD_PER_MIN', 120, 10, 1000),
+    windowMs: 60_000,
+  }),
 }
 
 function buildDefaultStore(): RateLimitStore {
@@ -393,6 +464,15 @@ export async function enforceHttpRateLimit(
     const result = await consumeRateLimit(check.policy, check.key)
     applyRateLimitHeaders(res, result)
     if (!result.allowed) {
+      if (result.serviceUnavailable) {
+        res.status(503).json({
+          code: 'RATE_LIMIT_UNAVAILABLE',
+          error: 'Rate-limiting service is temporarily unavailable. Please retry shortly.',
+          retryAfterSec: result.retryAfterSec,
+          retryable: true,
+        })
+        return false
+      }
       res.status(429).json({
         code: 'RATE_LIMITED',
         error: `${errorPrefix} Please wait ${result.retryAfterSec}s and try again.`,

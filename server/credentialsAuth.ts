@@ -615,8 +615,21 @@ export function createCredentialsAuthRouter(options?: { store?: CredentialStore 
         rlStore.peek(`${userPolicy.name}:${rateKey}`, userPolicy.limit, userPolicy.windowMs),
       ])
       if (!ipPeek.allowed || !userPeek.allowed) {
-        const blocking = !ipPeek.allowed ? ipPeek : userPeek
+        const blocking = ipPeek.serviceUnavailable
+          ? ipPeek
+          : userPeek.serviceUnavailable
+            ? userPeek
+            : !ipPeek.allowed
+              ? ipPeek
+              : userPeek
         applyRateLimitHeaders(res, blocking)
+        if (blocking.serviceUnavailable) {
+          return res.status(503).json({
+            code: 'RATE_LIMIT_UNAVAILABLE',
+            error: 'Sign-in protection service is temporarily unavailable. Please retry shortly.',
+            retryable: true,
+          })
+        }
         return res.status(429).json({
           code: 'RATE_LIMITED',
           error: `Too many login attempts. Please wait ${blocking.retryAfterSec}s and try again.`,
@@ -639,8 +652,21 @@ export function createCredentialsAuthRouter(options?: { store?: CredentialStore 
         consumeRateLimit(userPolicy, rateKey),
       ])
       if (!ipFail.allowed || !userFail.allowed) {
-        const blocking = !ipFail.allowed ? ipFail : userFail
+        const blocking = ipFail.serviceUnavailable
+          ? ipFail
+          : userFail.serviceUnavailable
+            ? userFail
+            : !ipFail.allowed
+              ? ipFail
+              : userFail
         applyRateLimitHeaders(res, blocking)
+        if (blocking.serviceUnavailable) {
+          return res.status(503).json({
+            code: 'RATE_LIMIT_UNAVAILABLE',
+            error: 'Sign-in protection service is temporarily unavailable. Please retry shortly.',
+            retryable: true,
+          })
+        }
         return res.status(429).json({
           code: 'RATE_LIMITED',
           error: `Too many login attempts. Please wait ${blocking.retryAfterSec}s and try again.`,
@@ -656,8 +682,21 @@ export function createCredentialsAuthRouter(options?: { store?: CredentialStore 
         consumeRateLimit(userPolicy, rateKey),
       ])
       if (!ipFail.allowed || !userFail.allowed) {
-        const blocking = !ipFail.allowed ? ipFail : userFail
+        const blocking = ipFail.serviceUnavailable
+          ? ipFail
+          : userFail.serviceUnavailable
+            ? userFail
+            : !ipFail.allowed
+              ? ipFail
+              : userFail
         applyRateLimitHeaders(res, blocking)
+        if (blocking.serviceUnavailable) {
+          return res.status(503).json({
+            code: 'RATE_LIMIT_UNAVAILABLE',
+            error: 'Sign-in protection service is temporarily unavailable. Please retry shortly.',
+            retryable: true,
+          })
+        }
         return res.status(429).json({
           code: 'RATE_LIMITED',
           error: `Too many login attempts. Please wait ${blocking.retryAfterSec}s and try again.`,

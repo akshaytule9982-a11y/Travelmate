@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Heart, Lock, MessageCircle, Trash2, Unlock, X } from 'lucide-react'
+import { Flag, Heart, Lock, MessageCircle, Trash2, Unlock, X } from 'lucide-react'
 import { formatInstagramShortTime, type FeedComment } from '../lib/createStore'
 
 const QUICK_EMOJIS = ['❤️', '🙌', '🔥', '👏', '😢', '😍', '😮', '😂']
@@ -21,6 +21,7 @@ export interface CommentCardsPanelProps {
   onAddComment: (text: string, replyToHandle?: string) => void
   onLikeComment: (commentId: string, currentLikes: number) => void
   onDeleteComment?: (commentId: string) => void
+  onReportComment?: (comment: FeedComment) => void
   onToggleAllowComments?: () => void
   compact?: boolean
 }
@@ -56,6 +57,7 @@ export function CommentCardsPanel({
   onAddComment,
   onLikeComment,
   onDeleteComment,
+  onReportComment,
   onToggleAllowComments,
   compact = false,
 }: CommentCardsPanelProps) {
@@ -159,12 +161,12 @@ export function CommentCardsPanel({
             const isCommentPostAuthor =
               (postAuthorUid && c.authorUid && c.authorUid === postAuthorUid) ||
               (cleanPostAuthorHandle && cCleanHandle === cleanPostAuthorHandle)
-            const canDelete = Boolean(
-              onDeleteComment &&
-                (isPostOwner ||
-                  (viewerUid && c.authorUid && c.authorUid === viewerUid) ||
-                  (cleanViewerHandle && cCleanHandle === cleanViewerHandle))
+            const isCommentOwner = Boolean(
+              (viewerUid && c.authorUid && c.authorUid === viewerUid) ||
+                (cleanViewerHandle && cCleanHandle === cleanViewerHandle)
             )
+            const canDelete = Boolean(onDeleteComment && (isPostOwner || isCommentOwner))
+            const canReport = Boolean(onReportComment && !isCommentOwner && c.authorUid)
             const likesCount = Math.max(0, c.likesCount || 0)
 
             return (
@@ -234,6 +236,17 @@ export function CommentCardsPanel({
                       >
                         <Trash2 className="w-3 h-3" />
                         <span>Delete</span>
+                      </button>
+                    )}
+                    {canReport && (
+                      <button
+                        type="button"
+                        onClick={() => onReportComment?.(c)}
+                        aria-label={`Report comment by ${c.authorName}`}
+                        className="inline-flex items-center gap-1 text-slate-400 hover:text-[#0072FF] cursor-pointer py-0.5"
+                      >
+                        <Flag className="w-3 h-3" />
+                        <span>Report</span>
                       </button>
                     )}
                   </div>

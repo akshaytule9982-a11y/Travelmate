@@ -9,6 +9,7 @@ import {
   Compass,
   EyeOff,
   Film,
+  Flag,
   Heart,
   Info,
   Link2,
@@ -31,6 +32,7 @@ import {
   X,
 } from 'lucide-react'
 import { CommentCardsPanel, PostCommentsSheet } from '../components/PostCommentsSheet'
+import { ReportModal, type ReportTargetDescriptor } from '../components/ReportModal'
 import { ShareReelModal } from '../components/ShareReelModal'
 import { useAuth } from '../hooks/useAuth'
 import { DESTINATION_COVERS } from '../lib/destinationCovers'
@@ -169,6 +171,7 @@ export default function ReelsFeed() {
   const [audioSheetOpen, setAudioSheetOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [tasteModalOpen, setTasteModalOpen] = useState(false)
+  const [reportTarget, setReportTarget] = useState<ReportTargetDescriptor | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [feedInteractionTick, setFeedInteractionTick] = useState(0)
 
@@ -1697,6 +1700,16 @@ export default function ReelsFeed() {
                     onDeleteComment={(commentId) =>
                       handleDeleteReelComment(activeReel, commentId)
                     }
+                    onReportComment={(comment) => {
+                      if (!comment.authorUid) return
+                      setReportTarget({
+                        targetType: 'comment',
+                        targetId: comment.id,
+                        targetUid: comment.authorUid,
+                        parentContextId: activeReel.id,
+                        displayLabel: `Comment by ${comment.authorHandle || comment.authorName}`,
+                      })
+                    }}
                     onToggleAllowComments={() =>
                       handleToggleAllowReelComments(activeReel)
                     }
@@ -1865,6 +1878,16 @@ export default function ReelsFeed() {
           onDeleteComment={(commentId) =>
             handleDeleteReelComment(activeReel, commentId)
           }
+          onReportComment={(comment) => {
+            if (!comment.authorUid) return
+            setReportTarget({
+              targetType: 'comment',
+              targetId: comment.id,
+              targetUid: comment.authorUid,
+              parentContextId: activeReel.id,
+              displayLabel: `Comment by ${comment.authorHandle || comment.authorName}`,
+            })
+          }}
           onToggleAllowComments={() =>
             handleToggleAllowReelComments(activeReel)
           }
@@ -2105,6 +2128,25 @@ export default function ReelsFeed() {
               <span>Manage Suggested Content</span>
             </button>
 
+            {!isReelOwnedByViewer(activeReel, user?.id) && activeReel.authorId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setReportTarget({
+                    targetType: 'reel',
+                    targetId: activeReel.id,
+                    targetUid: activeReel.authorId!,
+                    displayLabel: activeReel.title || `${activeReel.authorHandle}'s reel`,
+                  })
+                }}
+                className="w-full min-h-[44px] px-3.5 rounded-2xl hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-3 text-sm font-semibold text-rose-600 cursor-pointer text-left"
+              >
+                <Flag className="w-4 h-4 shrink-0" />
+                <span>Report reel</span>
+              </button>
+            )}
+
             {isReelOwnedByViewer(activeReel, user?.id) && (
               <button
                 type="button"
@@ -2229,6 +2271,15 @@ export default function ReelsFeed() {
           </div>
         </div>
       )}
+
+      <ReportModal
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(res) => {
+          showToast(res.duplicate ? 'Report already submitted' : 'Report submitted confidentially')
+        }}
+      />
     </div>
   )
 }

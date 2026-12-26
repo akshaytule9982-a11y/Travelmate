@@ -909,7 +909,21 @@ service cloud.firestore {
 
     function isValidUserReport(data, reportId) {
       return data.keys().hasAll(['id', 'reporterUid', 'targetUid', 'reason', 'contextType', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'reporterUid', 'targetUid', 'reason', 'details', 'contextType', 'contextId', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id',
+          'reporterUid',
+          'targetUid',
+          'targetId',
+          'reason',
+          'details',
+          'contextType',
+          'contextId',
+          'evidenceRef',
+          'severity',
+          'caseRef',
+          'status',
+          'createdAt'
+        ])
         && data.id is string
         && isValidId(data.id)
         && data.id == reportId
@@ -919,14 +933,31 @@ service cloud.firestore {
         && data.targetUid is string
         && isValidId(data.targetUid)
         && data.targetUid != request.auth.uid
+        && (!('targetId' in data) || (data.targetId is string && isValidId(data.targetId)))
         && data.reason is string
-        && data.reason in ['spam', 'harassment', 'inappropriate', 'impersonation', 'scam', 'other']
+        && data.reason in [
+          'harassment',
+          'hate_discrimination',
+          'sexual_inappropriate',
+          'scam_fraud',
+          'spam',
+          'impersonation',
+          'dangerous_travel_info',
+          'threats_violence',
+          'privacy_violation',
+          'other',
+          'inappropriate',
+          'scam'
+        ]
         && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
         && data.contextType is string
-        && data.contextType in ['user', 'message', 'call', 'post', 'reel']
+        && data.contextType in ['user', 'post', 'reel', 'story', 'comment', 'message', 'call']
         && (!('contextId' in data) || (data.contextId is string && data.contextId.size() <= 128))
+        && (!('evidenceRef' in data) || (data.evidenceRef is string && data.evidenceRef.size() >= 1 && data.evidenceRef.size() <= 256 && data.evidenceRef.matches('^[a-zA-Z0-9_:/-]+$')))
+        && (!('severity' in data) || (data.severity is string && data.severity in ['low', 'normal', 'high', 'critical']))
+        && (!('caseRef' in data) || (data.caseRef is string && data.caseRef.matches('^CASE-[0-9]{8}-[A-Z0-9]{6,12}$')))
         && data.status is string
-        && data.status == 'open'
+        && data.status in ['pending', 'open']
         && data.createdAt is timestamp;
     }
 

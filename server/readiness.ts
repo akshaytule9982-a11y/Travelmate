@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { getActiveCredentialStoreKind } from './credentialsAuth.ts'
+import { loadFirebaseAppletConfig } from './firebaseAuth.ts'
 import { hasGeminiKey } from './gemini.ts'
 import { getRateLimitStore } from './rateLimit.ts'
 
@@ -20,6 +21,8 @@ export interface ProductionReadinessReport {
   checks: {
     rateLimitStore: ReadinessCheckItem
     credentialStore: ReadinessCheckItem
+    moderationStore?: ReadinessCheckItem
+    contentEnforcement?: ReadinessCheckItem
     serverSecrets: ReadinessCheckItem
   }
   warnings: string[]
@@ -389,7 +392,156 @@ export async function evaluateProductionReadiness(
     )
   }
 
-  // 3. Required Server Secrets Check (presence boolean only — never logs values)
+  // 3. Moderation PostgreSQL Schema Readiness (when Postgres REST is configured)
+  let moderationStore: ReadinessCheckItem | undefined
+  if (credentialKind === 'postgres-rest') {
+    const pgUrl = String(env.CREDENTIALS_STORE_URL || env.SUPABASE_URL || '').trim()
+    const pgKey = String(
+      env.CREDENTIALS_SERVICE_KEY || env.SUPABASE_SERVICE_ROLE_KEY || ''
+    ).trim()
+    if (isHttpUrl(pgUrl) && pgKey && probeExternal) {
+      const requiredProbes = [
+        'moderation_reports?select=report_id,version&limit=0',
+        'moderation_moderators?select=uid,role,status&limit=0',
+        'moderation_user_actions?select=action_id,enforcement_status&limit=0',
+        'moderation_audit_log?select=id,event_scope&limit=0',
+      ]
+      try {
+        const results = await Promise.all(
+          requiredProbes.map((rel) =>
+            fetch(`${pgUrl.replace(/\/+$/, '')}/rest/v1/${rel}`, {
+              method: 'GET',
+              headers: {
+                apikey: pgKey,
+                Authorization: `Bearer ${pgKey}`,
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(timeoutMs),
+            })
+          )
+        )
+        const failedIdx = results.findIndex((r) => !r.ok)
+        if (failedIdx === -1) {
+          moderationStore = {
+            ready: true,
+            status: 'ok',
+            backend: 'postgres-rest',
+            migrationApplied: true,
+            detail: 'Moderation tables and Phase 3.3 enforcement columns verified.',
+          }
+        } else {
+          const failedRes = results[failedIdx]
+          const msg =
+            failedRes.status === 404 || failedRes.status === 400
+              ? 'One or more moderation database migrations (Phase 3.1–3.3) are missing.'
+              : `Moderation database probe returned HTTP ${failedRes.status}.`
+          moderationStore = recordFailure(msg, 'postgres-rest', { migrationApplied: false })
+        }
+      } catch (err: any) {
+        const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError'
+        moderationStore = recordFailure(
+          isTimeout ? 'Moderation database probe timed out.' : 'Moderation database is unreachable.',
+          'postgres-rest',
+          { migrationApplied: false }
+        )
+      }
+    } else if (isHttpUrl(pgUrl) && pgKey) {
+      moderationStore = {
+        ready: true,
+        status: 'ok',
+        backend: 'postgres-rest',
+        detail: 'Moderation PostgreSQL backend configured.',
+      }
+    } else {
+      moderationStore = recordFailure(
+        'Moderation PostgreSQL configuration is incomplete.',
+        'postgres-rest',
+        { migrationApplied: false }
+      )
+    }
+  } else {
+    const msg =
+      'Durable PostgreSQL moderation storage is not configured; reporting and admin moderation require CREDENTIALS_STORE_URL/CREDENTIALS_SERVICE_KEY.'
+    warnings.push(msg)
+    moderationStore = {
+      ready: false,
+      status: 'warning',
+      backend: 'unconfigured',
+      migrationApplied: false,
+      detail: msg,
+    }
+  }
+
+  // 4. Content Enforcement Configuration Check (optional; never claims deletion works without IAM/ADC)
+  const enforcementEnabled =
+    String(env.ENABLE_FIRESTORE_CONTENT_ENFORCEMENT || '').trim().toLowerCase() === 'true'
+  let contentEnforcement: ReadinessCheckItem
+  if (!enforcementEnabled) {
+    const msg =
+      'Automated Firestore content enforcement is disabled; removals remain truthfully pending (IAM_UNAVAILABLE).'
+    contentEnforcement = {
+      ready: false,
+      status: 'warning',
+      backend: 'unconfigured',
+      detail: msg,
+    }
+  } else {
+    const fbCfg = loadFirebaseAppletConfig()
+    const hasExplicitToken = Boolean(String(env.FIRESTORE_ADMIN_ACCESS_TOKEN || '').trim())
+    if (!fbCfg.projectId) {
+      contentEnforcement = recordFailure(
+        'Content enforcement is enabled but Firebase projectId is missing.',
+        'firestore-adc-rest'
+      )
+    } else if (hasExplicitToken) {
+      contentEnforcement = {
+        ready: true,
+        status: 'ok',
+        backend: 'firestore-adc-rest',
+        detail: 'Content enforcement enabled with explicit server-side access token configured.',
+      }
+    } else if (probeExternal) {
+      let metadataReachable = false
+      try {
+        const metaRes = await fetch(
+          'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+          {
+            method: 'GET',
+            headers: { 'Metadata-Flavor': 'Google' },
+            signal: AbortSignal.timeout(Math.min(timeoutMs, 1500)),
+          }
+        )
+        metadataReachable = metaRes.ok
+      } catch {
+        metadataReachable = false
+      }
+      if (metadataReachable) {
+        contentEnforcement = {
+          ready: true,
+          status: 'ok',
+          backend: 'firestore-adc-rest',
+          detail: 'Content enforcement enabled and runtime workload identity token endpoint is reachable.',
+        }
+      } else {
+        contentEnforcement = recordFailure(
+          'Content enforcement is enabled but no ADC/workload-identity token is available.',
+          'firestore-adc-rest'
+        )
+      }
+    } else {
+      const msg =
+        'Content enforcement is enabled using ADC; run ?probe=true to verify runtime token availability.'
+      warnings.push(msg)
+      contentEnforcement = {
+        ready: true,
+        status: 'warning',
+        backend: 'firestore-adc-rest',
+        detail: msg,
+      }
+    }
+  }
+
+  // 5. Required Server Secrets Check (presence boolean only — never logs values)
   let serverSecrets: ReadinessCheckItem
   if (geminiConfigured) {
     serverSecrets = {
@@ -414,6 +566,8 @@ export async function evaluateProductionReadiness(
     checks: {
       rateLimitStore,
       credentialStore,
+      moderationStore,
+      contentEnforcement,
       serverSecrets,
     },
     warnings,

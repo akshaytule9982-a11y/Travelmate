@@ -51,6 +51,32 @@ import {
   isAuthorizedReadinessRequest,
   toPublicReadinessSummary,
 } from '../server/readiness.ts'
+import {
+  createReportingRouter,
+  FileReportOutboxStore,
+  InMemoryModerationReportStore,
+  PostgresRestModerationReportStore,
+  reconcileReportOutbox,
+  UnconfiguredModerationReportStore,
+  type ReportTargetVerifier,
+} from '../server/reporting.ts'
+import {
+  buildEvidenceRef,
+  classifyReportSeverity,
+  REPORT_CATEGORY_LIST,
+} from '../src/lib/safetyConstants.ts'
+import {
+  createAdminModerationRouter,
+  InMemoryAdminModerationStore,
+  PostgresRestAdminModerationStore,
+  type AdminModerationReport,
+} from '../server/adminModeration.ts'
+import {
+  computeEnforcementIdempotencyKey,
+  FirestoreAdminRestContentRemovalExecutor,
+  resolveEnforcementTarget,
+  UnconfiguredContentRemovalExecutor,
+} from '../server/contentEnforcement.ts'
 
 function generateTestJwtKeyPair() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
@@ -1102,7 +1128,10 @@ describe('TravelMate Phase 2 Security Suite', () => {
           res.end(JSON.stringify(out))
           return
         }
-        if (req.url?.startsWith('/rest/v1/username_credentials')) {
+        if (
+          req.url?.startsWith('/rest/v1/username_credentials') ||
+          req.url?.startsWith('/rest/v1/moderation_')
+        ) {
           if (migrationExists) {
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end('[]')
@@ -1518,5 +1547,2066 @@ describe('TravelMate Phase 2 Security Suite', () => {
     assert.deepEqual(Object.keys(summary).sort(), ['productionMode', 'ready', 'status'])
     assert.equal(summary.ready, false)
     assert.equal(summary.status, 'not_ready')
+  })
+
+  it('20. Phase 3.1: valid reports for all 5 target types & 10 categories keep evidence privacy-safe', async () => {
+    const store = new InMemoryModerationReportStore()
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rpt-20-'))
+    const outbox = new FileReportOutboxStore(path.join(tmpDir, 'outbox.json'))
+    const verifier: ReportTargetVerifier = {
+      verifyTarget: async ({ targetType, targetId, parentContextId }) => {
+        if (targetType === 'message' && parentContextId === 'chat_denied') {
+          return { exists: false, authorized: false, code: 'FORBIDDEN_TARGET_ACCESS', message: 'Not a participant.' }
+        }
+        if (targetId === 'missing_id') {
+          return { exists: false, authorized: false, code: 'TARGET_NOT_FOUND', message: 'Not found.' }
+        }
+        return { exists: true, authorized: true }
+      },
+    }
+
+    const tokens: Record<string, VerifiedAuthUser> = {
+      tok_alice: {
+        uid: 'alice',
+        email: 'alice@example.com',
+        emailVerified: true,
+        phoneNumber: '',
+        signInProvider: 'password',
+        isAnonymous: false,
+        isVerifiedAccount: true,
+        expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+        issuedAtSec: Math.floor(Date.now() / 1000),
+        idToken: 'tok_alice',
+      },
+    }
+    setTestTokenVerifier(async (tok) => {
+      if (tokens[tok]) return tokens[tok]
+      throw new Error('Invalid token')
+    })
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use('/api', createReportingRouter({ store, outbox, targetVerifier: verifier, adminToken: 'ops-secret' }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const port = (srv.address() as any).port
+    const baseUrl = `http://127.0.0.1:${port}`
+
+    const origInfo = console.info
+    const logs: string[] = []
+    console.info = (...args: any[]) => logs.push(args.map(String).join(' '))
+
+    try {
+      assert.equal(REPORT_CATEGORY_LIST.length, 10)
+      assert.equal(classifyReportSeverity('threats_violence'), 'critical')
+      assert.equal(classifyReportSeverity('spam'), 'low')
+      assert.equal(buildEvidenceRef({ targetType: 'message', targetId: 'm1', targetUid: 'bob', parentContextId: 'chat_ab' }), 'chat:chat_ab/msg:m1')
+
+      const cases = [
+        { targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'impersonation', details: 'Fake profile' },
+        { targetType: 'post', targetId: 'post_1', targetUid: 'bob', reason: 'dangerous_travel_info', details: 'False closure claim' },
+        { targetType: 'reel', targetId: 'reel_1', targetUid: 'bob', reason: 'sexual_inappropriate', details: 'Unsafe video' },
+        { targetType: 'comment', targetId: 'cmt_1', targetUid: 'bob', parentContextId: 'post_1', reason: 'hate_discrimination', details: 'Slur' },
+        { targetType: 'message', targetId: 'msg_1', targetUid: 'bob', parentContextId: 'chat_ab', reason: 'threats_violence', details: 'SECRET_PRIVATE_DETAILS_DO_NOT_LOG' },
+      ]
+
+      for (const payload of cases) {
+        const res = await fetch(`${baseUrl}/api/reports`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_alice' },
+          body: JSON.stringify(payload),
+        })
+        assert.equal(res.status, 201)
+        const json = (await res.json()) as any
+        assert.equal(json.ok, true)
+        assert.equal(json.status, 'pending')
+        assert.match(json.caseRef, /^CASE-[0-9]{8}-[A-Z0-9]{8}$/)
+        assert.equal(json.ingestionStatus, 'ingested')
+
+        const saved = await store.getReportById(json.reportId)
+        assert.ok(saved)
+        assert.equal(saved.reporterUid, 'alice')
+        assert.equal(saved.reviewStatus, 'pending')
+        assert.ok(!saved.evidenceRef.includes('SECRET_PRIVATE_DETAILS_DO_NOT_LOG'))
+      }
+
+      // Privacy-safe logs must never expose explanation text or tokens
+      const logBlob = logs.join('\n')
+      assert.ok(!logBlob.includes('SECRET_PRIVATE_DETAILS_DO_NOT_LOG'))
+      assert.ok(!logBlob.includes('tok_alice'))
+    } finally {
+      console.info = origInfo
+      setTestTokenVerifier(null)
+      srv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('21. Phase 3.1: rejects unauth, forged reporterUid, self-report, invalid target, non-participant message, invalid category, and oversized payloads', async () => {
+    const store = new InMemoryModerationReportStore()
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rpt-21-'))
+    const outbox = new FileReportOutboxStore(path.join(tmpDir, 'outbox.json'))
+    const verifier: ReportTargetVerifier = {
+      verifyTarget: async ({ targetType, targetId, parentContextId }) => {
+        if (targetType === 'message' && parentContextId === 'chat_other') {
+          return { exists: false, authorized: false, code: 'FORBIDDEN_TARGET_ACCESS', message: 'Not a participant.' }
+        }
+        if (targetId === 'nonexistent') {
+          return { exists: false, authorized: false, code: 'TARGET_NOT_FOUND', message: 'Not found.' }
+        }
+        return { exists: true, authorized: true }
+      },
+    }
+    setTestTokenVerifier(async (tok) => {
+      if (tok === 'tok_alice') {
+        return {
+          uid: 'alice',
+          email: 'alice@example.com',
+          emailVerified: true,
+          phoneNumber: '',
+          signInProvider: 'password',
+          isAnonymous: false,
+          isVerifiedAccount: true,
+          expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+          issuedAtSec: Math.floor(Date.now() / 1000),
+          idToken: tok,
+        }
+      }
+      throw new Error('bad token')
+    })
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use('/api', createReportingRouter({ store, outbox, targetVerifier: verifier, adminToken: 'ops-secret' }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`
+
+    const post = (body: unknown, auth?: string) =>
+      fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(auth ? { Authorization: auth } : {}),
+        },
+        body: JSON.stringify(body),
+      })
+
+    try {
+      // Unauthenticated -> 401
+      assert.equal((await post({ targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'spam' })).status, 401)
+      // Forged reporterUid -> 403
+      assert.equal((await post({ reporterUid: 'eve', targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'spam' }, 'Bearer tok_alice')).status, 403)
+      // Self-report -> 400
+      assert.equal((await post({ targetType: 'user', targetId: 'alice', targetUid: 'alice', reason: 'spam' }, 'Bearer tok_alice')).status, 400)
+      // Invalid category -> 400
+      assert.equal((await post({ targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'invalid_cat' }, 'Bearer tok_alice')).status, 400)
+      // Nonexistent target -> 404
+      assert.equal((await post({ targetType: 'post', targetId: 'nonexistent', targetUid: 'bob', reason: 'spam' }, 'Bearer tok_alice')).status, 404)
+      // Non-participant message report -> 403
+      assert.equal((await post({ targetType: 'message', targetId: 'm1', targetUid: 'bob', parentContextId: 'chat_other', reason: 'harassment' }, 'Bearer tok_alice')).status, 403)
+      // Oversized details -> 400
+      assert.equal((await post({ targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'other', details: 'a'.repeat(1001) }, 'Bearer tok_alice')).status, 400)
+      // Oversized body (>4096 bytes) -> 413
+      assert.equal((await post({ targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'other', extra: 'x'.repeat(5000) }, 'Bearer tok_alice')).status, 413)
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('22. Phase 3.1: detects duplicates idempotently, flags suspicious repeat reporters without auto-punishing target, and enforces rate limits', async () => {
+    setRateLimitStore(new InMemoryRateLimitStore())
+    const store = new InMemoryModerationReportStore()
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rpt-22-'))
+    const outbox = new FileReportOutboxStore(path.join(tmpDir, 'outbox.json'))
+    const verifier: ReportTargetVerifier = { verifyTarget: async () => ({ exists: true, authorized: true }) }
+    setTestTokenVerifier(async (tok) => ({
+      uid: tok === 'tok_flood' ? 'flooder' : 'alice',
+      email: 'u@example.com',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'password',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: tok,
+    }))
+
+    const prevHourLimit = process.env.RATE_LIMIT_REPORTS_PER_HOUR
+    process.env.RATE_LIMIT_REPORTS_PER_HOUR = '6'
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use('/api', createReportingRouter({ store, outbox, targetVerifier: verifier, adminToken: 'ops-secret' }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`
+
+    const post = (body: unknown, tok = 'tok_alice') =>
+      fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+        body: JSON.stringify(body),
+      })
+
+    try {
+      // Duplicate submission returns same reportId/caseRef idempotently
+      const r1 = (await (await post({ targetType: 'post', targetId: 'p1', targetUid: 'bob', reason: 'spam' })).json()) as any
+      const r2 = (await (await post({ targetType: 'post', targetId: 'p1', targetUid: 'bob', reason: 'spam' })).json()) as any
+      assert.equal(r1.duplicate, false)
+      assert.equal(r2.duplicate, true)
+      assert.equal(r2.reportId, r1.reportId)
+      assert.equal(r2.caseRef, r1.caseRef)
+
+      // Repeated different-category reports against same target flag suspicious_flag without punishing target
+      await post({ targetType: 'post', targetId: 'p2', targetUid: 'bob', reason: 'harassment' })
+      await post({ targetType: 'post', targetId: 'p3', targetUid: 'bob', reason: 'impersonation' })
+      const r4 = (await (await post({ targetType: 'post', targetId: 'p4', targetUid: 'bob', reason: 'other' })).json()) as any
+      const flagged = await store.getReportById(r4.reportId)
+      assert.ok(flagged)
+      assert.equal(flagged.suspiciousFlag, true)
+      assert.equal(flagged.suspiciousReason, 'repeated_same_target')
+      const audits = await store.listAuditForReport(r4.reportId)
+      assert.ok(audits.some((a) => a.action === 'flagged_suspicious'))
+      assert.ok(!audits.some((a) => a.action === 'suspended_user'))
+
+      // Rate limit enforced (RATE_LIMIT_REPORTS_PER_HOUR = 6)
+      let hit429 = false
+      for (let i = 0; i < 8; i++) {
+        const resp = await post({ targetType: 'post', targetId: `fp_${i}`, targetUid: `target_${i}`, reason: 'spam' }, 'tok_flood')
+        if (resp.status === 429) {
+          hit429 = true
+          break
+        }
+      }
+      assert.equal(hit429, true)
+    } finally {
+      if (prevHourLimit === undefined) delete process.env.RATE_LIMIT_REPORTS_PER_HOUR
+      else process.env.RATE_LIMIT_REPORTS_PER_HOUR = prevHourLimit
+      setRateLimitStore(new InMemoryRateLimitStore())
+      setTestTokenVerifier(null)
+      srv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('23. Phase 3.1: locks down moderation queue, records immutable audit entries, and verifies migration schema invariants', async () => {
+    const store = new InMemoryModerationReportStore()
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rpt-23-'))
+    const outbox = new FileReportOutboxStore(path.join(tmpDir, 'outbox.json'))
+    const verifier: ReportTargetVerifier = { verifyTarget: async () => ({ exists: true, authorized: true }) }
+    setTestTokenVerifier(async () => ({
+      uid: 'alice',
+      email: 'alice@example.com',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'password',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: 'tok_alice',
+    }))
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use('/api', createReportingRouter({ store, outbox, targetVerifier: verifier, adminToken: 'ops-secret' }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`
+
+    try {
+      const submitRes = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_alice' },
+        body: JSON.stringify({ targetType: 'user', targetId: 'bob', targetUid: 'bob', reason: 'scam_fraud' }),
+      })
+      const submitted = (await submitRes.json()) as any
+      assert.equal(submitRes.status, 201)
+
+      // Ordinary users blocked from reading/editing/deleting reports and accessing admin queue
+      assert.equal((await fetch(`${baseUrl}/api/reports`, { headers: { Authorization: 'Bearer tok_alice' } })).status, 403)
+      assert.equal((await fetch(`${baseUrl}/api/reports/${submitted.reportId}`, { headers: { Authorization: 'Bearer tok_alice' } })).status, 403)
+      assert.equal((await fetch(`${baseUrl}/api/reports/${submitted.reportId}`, { method: 'PATCH', headers: { Authorization: 'Bearer tok_alice' } })).status, 403)
+      assert.equal((await fetch(`${baseUrl}/api/reports/${submitted.reportId}`, { method: 'DELETE', headers: { Authorization: 'Bearer tok_alice' } })).status, 403)
+      assert.equal((await fetch(`${baseUrl}/api/admin/reports`, { headers: { Authorization: 'Bearer tok_alice' } })).status, 403)
+
+      // Ops token CAN list queue and record moderation decision creating immutable audit row
+      const queueRes = await fetch(`${baseUrl}/api/admin/reports`, { headers: { Authorization: 'Bearer ops-secret' } })
+      assert.equal(queueRes.status, 200)
+      const queueJson = (await queueRes.json()) as any
+      assert.equal(queueJson.reports.length, 1)
+
+      const decRes = await fetch(`${baseUrl}/api/admin/reports/${submitted.reportId}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ops-secret' },
+        body: JSON.stringify({ status: 'in_review', action: 'triaged', actorUid: 'mod_1', notes: 'Investigating' }),
+      })
+      assert.equal(decRes.status, 200)
+      const auditTrail = await store.listAuditForReport(submitted.reportId)
+      assert.equal(auditTrail.length, 2)
+      assert.equal(auditTrail[1].action, 'triaged')
+      assert.equal(auditTrail[1].previousStatus, 'pending')
+      assert.equal(auditTrail[1].newStatus, 'in_review')
+      assert.ok(Object.isFrozen(auditTrail[1]))
+
+      // Verify additive SQL migration preserves RLS, revokes, outbox, and Phase 3.1 constraints
+      const baseMigration = fs.readFileSync(path.resolve(process.cwd(), 'supabase/migrations/20261221_moderation_reports_audit.sql'), 'utf8')
+      const phase31Migration = fs.readFileSync(path.resolve(process.cwd(), 'supabase/migrations/20261223_phase31_reporting_outbox.sql'), 'utf8')
+      assert.ok(baseMigration.includes('prevent_moderation_audit_mutation'))
+      assert.ok(baseMigration.includes('trg_moderation_audit_immutable'))
+      for (const cat of REPORT_CATEGORY_LIST) {
+        assert.ok(phase31Migration.includes(`'${cat.id}'`), `Migration missing category ${cat.id}`)
+      }
+      assert.ok(phase31Migration.includes("'comment'"))
+      assert.ok(phase31Migration.includes("'pending'"))
+      assert.ok(phase31Migration.includes('moderation_report_outbox'))
+      assert.ok(phase31Migration.includes('revoke all on table public.moderation_report_outbox from anon, authenticated'))
+      assert.ok(phase31Migration.includes('revoke all on table public.moderation_reports from anon, authenticated'))
+      assert.ok(phase31Migration.includes('revoke all on table public.moderation_audit_log from anon, authenticated'))
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('24. Phase 3.1: queues reports in durable outbox during SQL outage and reconciles idempotently on recovery', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rpt-24-'))
+    const outboxFile = path.join(tmpDir, 'outbox.json')
+    const outbox = new FileReportOutboxStore(outboxFile)
+    const verifier: ReportTargetVerifier = { verifyTarget: async () => ({ exists: true, authorized: true }) }
+    setTestTokenVerifier(async () => ({
+      uid: 'alice',
+      email: 'alice@example.com',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'password',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: 'tok_alice',
+    }))
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use(
+      '/api',
+      createReportingRouter({
+        store: new UnconfiguredModerationReportStore(),
+        outbox,
+        targetVerifier: verifier,
+        adminToken: 'ops-secret',
+      })
+    )
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`
+
+    try {
+      const submitRes = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_alice' },
+        body: JSON.stringify({
+          targetType: 'comment',
+          targetId: 'cmt_outbox',
+          targetUid: 'bob',
+          parentContextId: 'post_9',
+          reason: 'privacy_violation',
+        }),
+      })
+      assert.equal(submitRes.status, 202)
+      const json = (await submitRes.json()) as any
+      assert.equal(json.queued, true)
+      assert.equal(json.ingestionStatus, 'queued_outbox')
+      assert.equal(fs.existsSync(outboxFile), true)
+
+      // Re-instantiate outbox from disk to verify durability across restart
+      const reloadedOutbox = new FileReportOutboxStore(outboxFile)
+      const recoveryStore = new InMemoryModerationReportStore()
+      const reconciled = await reconcileReportOutbox({
+        store: recoveryStore,
+        outbox: reloadedOutbox,
+        nowMs: Date.now() + 60_000,
+      })
+      assert.equal(reconciled.processed, 1)
+      assert.equal(reconciled.ingested, 1)
+      assert.equal(reconciled.failed, 0)
+      assert.equal(reconciled.remaining, 0)
+
+      const persisted = await recoveryStore.getReportById(json.reportId)
+      assert.ok(persisted)
+      assert.equal(persisted.caseRef, json.caseRef)
+      assert.equal(persisted.reason, 'privacy_violation')
+      assert.equal(persisted.evidenceRef, 'post:post_9/comment:cmt_outbox')
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('25. Phase 3.2: enforces verified Firebase Auth and human moderator RBAC (rejects unauth, non-mod, forged flags, and ops tokens)', async () => {
+    const store = new InMemoryAdminModerationStore()
+    store.seedModerator({
+      uid: 'mod_viewer',
+      email: 'viewer@travelmate.test',
+      displayName: 'Viewer',
+      role: 'viewer',
+      status: 'active',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+    store.seedModerator({
+      uid: 'mod_revoked',
+      email: 'revoked@travelmate.test',
+      displayName: 'Revoked',
+      role: 'senior_moderator',
+      status: 'revoked',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+
+    const users: Record<string, VerifiedAuthUser> = {
+      tok_user: {
+        uid: 'regular_user',
+        email: 'user@example.com',
+        emailVerified: true,
+        phoneNumber: '',
+        signInProvider: 'password',
+        isAnonymous: false,
+        isVerifiedAccount: true,
+        expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+        issuedAtSec: Math.floor(Date.now() / 1000),
+        idToken: 'tok_user',
+      },
+      tok_viewer: {
+        uid: 'mod_viewer',
+        email: 'viewer@travelmate.test',
+        emailVerified: true,
+        phoneNumber: '',
+        signInProvider: 'google.com',
+        isAnonymous: false,
+        isVerifiedAccount: true,
+        expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+        issuedAtSec: Math.floor(Date.now() / 1000),
+        idToken: 'tok_viewer',
+      },
+      tok_revoked: {
+        uid: 'mod_revoked',
+        email: 'revoked@travelmate.test',
+        emailVerified: true,
+        phoneNumber: '',
+        signInProvider: 'google.com',
+        isAnonymous: false,
+        isVerifiedAccount: true,
+        expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+        issuedAtSec: Math.floor(Date.now() / 1000),
+        idToken: 'tok_revoked',
+      },
+    }
+    setTestTokenVerifier(async (tok) => {
+      if (users[tok]) return users[tok]
+      throw new Error('invalid token')
+    })
+
+    const app = express()
+    app.use(express.json())
+    app.use(
+      '/api/admin/moderation',
+      createAdminModerationRouter({
+        store,
+        bootstrapUids: new Set(['mod_revoked']), // DB revoked status MUST override env bootstrap
+      })
+    )
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}/api/admin/moderation`
+
+    try {
+      // Unauthenticated -> 401
+      assert.equal((await fetch(`${baseUrl}/me`)).status, 401)
+      assert.equal((await fetch(`${baseUrl}/overview`)).status, 401)
+      assert.equal((await fetch(`${baseUrl}/reports`)).status, 401)
+
+      // Machine ops token rejected on human moderator dashboard -> 401
+      assert.equal(
+        (await fetch(`${baseUrl}/me`, { headers: { Authorization: 'Bearer ops-secret' } })).status,
+        401
+      )
+
+      // Authenticated non-moderator -> 403 even with spoofed headers/body flags
+      assert.equal(
+        (await fetch(`${baseUrl}/me`, { headers: { Authorization: 'Bearer tok_user' } })).status,
+        403
+      )
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/reports/rpt_1/actions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_user' },
+            body: JSON.stringify({
+              action: 'resolve',
+              expectedVersion: 1,
+              isAdmin: true,
+              isModerator: true,
+              role: 'senior_moderator',
+            }),
+          })
+        ).status,
+        403
+      )
+
+      // Revoked DB moderator denied even if present in bootstrap env
+      assert.equal(
+        (await fetch(`${baseUrl}/me`, { headers: { Authorization: 'Bearer tok_revoked' } })).status,
+        403
+      )
+
+      // Authorized viewer can read /me and /overview, cannot mutate or read evidence
+      const meRes = await fetch(`${baseUrl}/me`, { headers: { Authorization: 'Bearer tok_viewer' } })
+      assert.equal(meRes.status, 200)
+      const meJson = (await meRes.json()) as any
+      assert.equal(meJson.role, 'viewer')
+      assert.equal((await fetch(`${baseUrl}/overview`, { headers: { Authorization: 'Bearer tok_viewer' } })).status, 200)
+      assert.equal(
+        (await fetch(`${baseUrl}/reports/rpt_1/evidence`, { headers: { Authorization: 'Bearer tok_viewer' } })).status,
+        403
+      )
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/reports/rpt_1/actions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_viewer' },
+            body: JSON.stringify({ action: 'start_review', expectedVersion: 1 }),
+          })
+        ).status,
+        403
+      )
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+    }
+  })
+
+  it('26. Phase 3.2: server-side pagination, search, filters, sorting, and real overview metrics', async () => {
+    const store = new InMemoryAdminModerationStore()
+    store.seedModerator({
+      uid: 'mod_1',
+      email: 'mod@travelmate.test',
+      displayName: 'Mod One',
+      role: 'moderator',
+      status: 'active',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+
+    const todayIso = new Date().toISOString()
+    const resolvedStart = new Date(Date.now() - 4 * 3_600_000).toISOString()
+    const resolvedEnd = new Date(Date.now() - 2 * 3_600_000).toISOString()
+
+    const seedCases: AdminModerationReport[] = [
+      {
+        reportId: 'rpt_q1',
+        caseRef: 'CASE-20261223-AAA11111',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        targetId: 'post_101',
+        reason: 'spam',
+        contextType: 'post',
+        contextId: 'post_101',
+        evidenceRef: 'post:post_101',
+        details: 'spam link',
+        reviewStatus: 'pending',
+        severity: 'low',
+        assignedAdminUid: null,
+        suspiciousFlag: false,
+        suspiciousReason: null,
+        duplicateOfReportId: null,
+        version: 1,
+        resolutionReason: null,
+        resolvedAtIso: null,
+        enforcementAction: null,
+        createdAtIso: '2026-12-20T10:00:00.000Z',
+        updatedAtIso: '2026-12-20T10:00:00.000Z',
+      },
+      {
+        reportId: 'rpt_q2',
+        caseRef: 'CASE-20261223-BBB22222',
+        reporterUid: 'alice',
+        targetUid: 'charlie',
+        targetId: 'msg_202',
+        reason: 'threats_violence',
+        contextType: 'message',
+        contextId: 'chat_ac',
+        evidenceRef: 'chat:chat_ac/msg:msg_202',
+        details: 'urgent threat',
+        reviewStatus: 'in_review',
+        severity: 'critical',
+        assignedAdminUid: 'mod_1',
+        suspiciousFlag: false,
+        suspiciousReason: null,
+        duplicateOfReportId: null,
+        version: 1,
+        resolutionReason: null,
+        resolvedAtIso: null,
+        enforcementAction: null,
+        createdAtIso: todayIso,
+        updatedAtIso: todayIso,
+      },
+      {
+        reportId: 'rpt_q3',
+        caseRef: 'CASE-20261223-CCC33333',
+        reporterUid: 'dana',
+        targetUid: 'eve',
+        targetId: 'reel_303',
+        reason: 'harassment',
+        contextType: 'reel',
+        contextId: 'reel_303',
+        evidenceRef: 'reel:reel_303',
+        details: 'resolved case',
+        reviewStatus: 'resolved',
+        severity: 'high',
+        assignedAdminUid: 'mod_1',
+        suspiciousFlag: false,
+        suspiciousReason: null,
+        duplicateOfReportId: null,
+        version: 2,
+        resolutionReason: 'Warning issued',
+        resolvedAtIso: resolvedEnd,
+        enforcementAction: 'warning_issued',
+        createdAtIso: resolvedStart,
+        updatedAtIso: resolvedEnd,
+      },
+      {
+        reportId: 'rpt_q4',
+        caseRef: 'CASE-20261223-DDD44444',
+        reporterUid: 'dana',
+        targetUid: 'frank',
+        targetId: 'frank',
+        reason: 'impersonation',
+        contextType: 'user',
+        contextId: 'frank',
+        evidenceRef: 'user:frank',
+        details: 'legacy dismissed',
+        reviewStatus: 'dismissed',
+        severity: 'high',
+        assignedAdminUid: 'mod_1',
+        suspiciousFlag: false,
+        suspiciousReason: null,
+        duplicateOfReportId: null,
+        version: 2,
+        resolutionReason: 'Not impersonation',
+        resolvedAtIso: null,
+        enforcementAction: 'none',
+        createdAtIso: '2026-12-21T10:00:00.000Z',
+        updatedAtIso: '2026-12-21T12:00:00.000Z',
+      },
+    ]
+    for (const r of seedCases) store.seedReport(r)
+
+    setTestTokenVerifier(async () => ({
+      uid: 'mod_1',
+      email: 'mod@travelmate.test',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'google.com',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: 'tok_mod',
+    }))
+
+    const app = express()
+    app.use(express.json())
+    app.use('/api/admin/moderation', createAdminModerationRouter({ store }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}/api/admin/moderation`
+    const headers = { Authorization: 'Bearer tok_mod' }
+
+    try {
+      const ov = (await (await fetch(`${baseUrl}/overview`, { headers })).json()) as any
+      assert.equal(ov.totalPending, 1)
+      assert.equal(ov.underReview, 1)
+      assert.equal(ov.urgent, 1) // critical in_review; resolved & dismissed excluded from urgent
+      assert.equal(ov.resolved, 1)
+      assert.equal(ov.rejected, 1) // maps legacy dismissed
+      assert.equal(ov.resolvedSampleCount, 1)
+      assert.ok(ov.avgResolutionHours >= 1.9 && ov.avgResolutionHours <= 2.1)
+
+      // Pagination
+      const p1 = (await (await fetch(`${baseUrl}/reports?page=1&pageSize=2&sort=severity`, { headers })).json()) as any
+      assert.equal(p1.total, 4)
+      assert.equal(p1.totalPages, 2)
+      assert.equal(p1.items.length, 2)
+      assert.equal(p1.items[0].reportId, 'rpt_q2') // critical first
+
+      // Search & filters
+      const searchRes = (await (await fetch(`${baseUrl}/reports?search=BBB22222`, { headers })).json()) as any
+      assert.equal(searchRes.total, 1)
+      assert.equal(searchRes.items[0].reportId, 'rpt_q2')
+
+      const statusRes = (await (await fetch(`${baseUrl}/reports?status=rejected`, { headers })).json()) as any
+      assert.equal(statusRes.total, 1)
+      assert.equal(statusRes.items[0].reportId, 'rpt_q4')
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+    }
+  })
+
+  it('27. Phase 3.2: enforces state transitions, assignment, role-gated content removal & bounded temp restrictions, and optimistic locking (409)', async () => {
+    const store = new InMemoryAdminModerationStore()
+    store.seedModerator({
+      uid: 'mod_junior',
+      email: 'jr@travelmate.test',
+      displayName: 'Junior',
+      role: 'moderator',
+      status: 'active',
+      addedByUid: 'mod_senior',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+    store.seedModerator({
+      uid: 'mod_senior',
+      email: 'sr@travelmate.test',
+      displayName: 'Senior',
+      role: 'senior_moderator',
+      status: 'active',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+    store.seedReport({
+      reportId: 'rpt_wf_1',
+      caseRef: 'CASE-20261223-WF000001',
+      reporterUid: 'alice',
+      targetUid: 'bob',
+      targetId: 'post_99',
+      reason: 'scam_fraud',
+      contextType: 'post',
+      contextId: 'post_99',
+      evidenceRef: 'post:post_99',
+      details: 'Fake booking scam',
+      reviewStatus: 'pending',
+      severity: 'high',
+      assignedAdminUid: null,
+      suspiciousFlag: false,
+      suspiciousReason: null,
+      duplicateOfReportId: null,
+      version: 1,
+      resolutionReason: null,
+      resolvedAtIso: null,
+      enforcementAction: null,
+      createdAtIso: '2026-12-23T01:00:00.000Z',
+      updatedAtIso: '2026-12-23T01:00:00.000Z',
+    })
+    store.seedReport({
+      reportId: 'rpt_wf_2',
+      caseRef: 'CASE-20261223-WF000002',
+      reporterUid: 'alice',
+      targetUid: 'carol',
+      targetId: 'carol',
+      reason: 'harassment',
+      contextType: 'user',
+      contextId: 'carol',
+      evidenceRef: 'user:carol',
+      details: 'Repeated harassment',
+      reviewStatus: 'pending',
+      severity: 'high',
+      assignedAdminUid: null,
+      suspiciousFlag: false,
+      suspiciousReason: null,
+      duplicateOfReportId: null,
+      version: 1,
+      resolutionReason: null,
+      resolvedAtIso: null,
+      enforcementAction: null,
+      createdAtIso: '2026-12-23T02:00:00.000Z',
+      updatedAtIso: '2026-12-23T02:00:00.000Z',
+    })
+
+    setTestTokenVerifier(async (tok) => ({
+      uid: tok === 'tok_sr' ? 'mod_senior' : 'mod_junior',
+      email: tok === 'tok_sr' ? 'sr@travelmate.test' : 'jr@travelmate.test',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'google.com',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: tok,
+    }))
+
+    const app = express()
+    app.use(express.json())
+    app.use('/api/admin/moderation', createAdminModerationRouter({ store }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}/api/admin/moderation`
+
+    const act = (reportId: string, body: unknown, tok: string) =>
+      fetch(`${baseUrl}/reports/${reportId}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+        body: JSON.stringify(body),
+      })
+
+    try {
+      // Client-supplied actorUid / role rejected -> 403
+      assert.equal(
+        (await act('rpt_wf_1', { action: 'start_review', expectedVersion: 1, actorUid: 'spoofed' }, 'tok_jr')).status,
+        403
+      )
+      // Junior moderator cannot assign to someone else -> 403
+      assert.equal(
+        (await act('rpt_wf_1', { action: 'assign', expectedVersion: 1, assigneeUid: 'mod_senior' }, 'tok_jr')).status,
+        403
+      )
+      // Junior moderator CAN self-assign -> 200 (version becomes 2)
+      const selfAssign = await act('rpt_wf_1', { action: 'assign', expectedVersion: 1 }, 'tok_jr')
+      assert.equal(selfAssign.status, 200)
+      assert.equal(((await selfAssign.json()) as any).report.version, 2)
+
+      // Concurrent stale version update -> 409 CONFLICT
+      const conflictRes = await act('rpt_wf_1', { action: 'start_review', expectedVersion: 1 }, 'tok_sr')
+      assert.equal(conflictRes.status, 409)
+
+      // Reject without reason -> 400
+      assert.equal(
+        (await act('rpt_wf_1', { action: 'reject', expectedVersion: 2 }, 'tok_jr')).status,
+        400
+      )
+
+      // Junior moderator cannot remove content or temp restrict -> 403
+      assert.equal(
+        (await act('rpt_wf_1', { action: 'remove_content', expectedVersion: 2, reason: 'Scam' }, 'tok_jr')).status,
+        403
+      )
+      assert.equal(
+        (await act('rpt_wf_2', { action: 'temp_restrict', expectedVersion: 1, reason: 'Abuse', durationHours: 24 }, 'tok_jr')).status,
+        403
+      )
+
+      // Permanent / unbounded temp_restrict (>720h) denied -> 400
+      assert.equal(
+        (await act('rpt_wf_2', { action: 'temp_restrict', expectedVersion: 1, reason: 'Abuse', durationHours: 9999 }, 'tok_sr')).status,
+        400
+      )
+
+      // Senior moderator removes content on rpt_wf_1 -> 200, resolves case
+      const remRes = await act(
+        'rpt_wf_1',
+        { action: 'remove_content', expectedVersion: 2, reason: 'Confirmed phishing post' },
+        'tok_sr'
+      )
+      assert.equal(remRes.status, 200)
+      const remJson = (await remRes.json()) as any
+      assert.equal(remJson.report.reviewStatus, 'resolved')
+      assert.equal(remJson.report.enforcementAction, 'content_removed')
+      assert.equal(remJson.upstreamContentDeletionExecuted, false)
+
+      // Terminal case denies further transitions -> 400
+      assert.equal(
+        (await act('rpt_wf_1', { action: 'start_review', expectedVersion: 3 }, 'tok_sr')).status,
+        400
+      )
+
+      // Senior moderator applies bounded temporary restriction (24h) on rpt_wf_2 -> 200
+      const restrictRes = await act(
+        'rpt_wf_2',
+        { action: 'temp_restrict', expectedVersion: 1, reason: 'Confirmed harassment', durationHours: 24 },
+        'tok_sr'
+      )
+      assert.equal(restrictRes.status, 200)
+      const restrictJson = (await restrictRes.json()) as any
+      assert.ok(restrictJson.expiresAtIso)
+      assert.equal(restrictJson.durationHours, 24)
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+    }
+  })
+
+  it('28. Phase 3.2: protects private message evidence access with mandatory audit logging and denies audit tampering', async () => {
+    const store = new InMemoryAdminModerationStore()
+    store.seedModerator({
+      uid: 'mod_v',
+      email: 'v@travelmate.test',
+      displayName: 'V',
+      role: 'viewer',
+      status: 'active',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+    store.seedModerator({
+      uid: 'mod_m',
+      email: 'm@travelmate.test',
+      displayName: 'M',
+      role: 'moderator',
+      status: 'active',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+    store.seedReport({
+      reportId: 'rpt_msg_1',
+      caseRef: 'CASE-20261223-MSG00001',
+      reporterUid: 'alice',
+      targetUid: 'bob',
+      targetId: 'msg_77',
+      reason: 'privacy_violation',
+      contextType: 'message',
+      contextId: 'chat_alice_bob',
+      evidenceRef: 'chat:chat_alice_bob/msg:msg_77',
+      details: 'Shared personal address',
+      reviewStatus: 'pending',
+      severity: 'high',
+      assignedAdminUid: null,
+      suspiciousFlag: false,
+      suspiciousReason: null,
+      duplicateOfReportId: null,
+      version: 1,
+      resolutionReason: null,
+      resolvedAtIso: null,
+      enforcementAction: null,
+      createdAtIso: '2026-12-23T03:00:00.000Z',
+      updatedAtIso: '2026-12-23T03:00:00.000Z',
+    })
+
+    setTestTokenVerifier(async (tok) => ({
+      uid: tok === 'tok_m' ? 'mod_m' : 'mod_v',
+      email: tok === 'tok_m' ? 'm@travelmate.test' : 'v@travelmate.test',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'google.com',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: tok,
+    }))
+
+    const app = express()
+    app.use(express.json())
+    app.use('/api/admin/moderation', createAdminModerationRouter({ store }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}/api/admin/moderation`
+
+    try {
+      // Viewer cannot access private message evidence -> 403
+      assert.equal(
+        (await fetch(`${baseUrl}/reports/rpt_msg_1/evidence`, { headers: { Authorization: 'Bearer tok_v' } })).status,
+        403
+      )
+
+      // Moderator can access minimal evidence pointer, MUST write evidence_accessed audit row, never fabricates body
+      const evRes = await fetch(`${baseUrl}/reports/rpt_msg_1/evidence`, {
+        headers: { Authorization: 'Bearer tok_m' },
+      })
+      assert.equal(evRes.status, 200)
+      const evJson = (await evRes.json()) as any
+      assert.equal(evJson.evidenceRef, 'chat:chat_alice_bob/msg:msg_77')
+      assert.equal(evJson.messageBodyAvailable, false)
+
+      const auditEntries = await store.listAuditForReport('rpt_msg_1')
+      assert.equal(auditEntries.length, 1)
+      assert.equal(auditEntries[0].action, 'evidence_accessed')
+      assert.equal(auditEntries[0].eventScope, 'evidence')
+      assert.equal(auditEntries[0].actorUid, 'mod_m')
+      assert.ok(Object.isFrozen(auditEntries[0]))
+
+      // Audit tampering explicitly denied with 403
+      assert.equal(
+        (await fetch(`${baseUrl}/audit`, { method: 'DELETE', headers: { Authorization: 'Bearer tok_m' } })).status,
+        403
+      )
+      assert.equal(
+        (await fetch(`${baseUrl}/audit/1`, { method: 'PATCH', headers: { Authorization: 'Bearer tok_m' } })).status,
+        403
+      )
+      assert.equal(
+        (await fetch(`${baseUrl}/audit/1`, { method: 'PUT', headers: { Authorization: 'Bearer tok_m' } })).status,
+        403
+      )
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+    }
+  })
+
+  it('29. Phase 3.2: moderator management guards against self-escalation and removing last active senior moderator', async () => {
+    const store = new InMemoryAdminModerationStore()
+    store.seedModerator({
+      uid: 'sr_only',
+      email: 'sr@travelmate.test',
+      displayName: 'Senior Only',
+      role: 'senior_moderator',
+      status: 'active',
+      addedByUid: 'bootstrap',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+    store.seedModerator({
+      uid: 'mod_reg',
+      email: 'mod@travelmate.test',
+      displayName: 'Regular Mod',
+      role: 'moderator',
+      status: 'active',
+      addedByUid: 'sr_only',
+      createdAtIso: '2026-12-23T00:00:00.000Z',
+      updatedAtIso: '2026-12-23T00:00:00.000Z',
+    })
+
+    setTestTokenVerifier(async (tok) => ({
+      uid: tok === 'tok_sr' ? 'sr_only' : 'mod_reg',
+      email: tok === 'tok_sr' ? 'sr@travelmate.test' : 'mod@travelmate.test',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'google.com',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: tok,
+    }))
+
+    const app = express()
+    app.use(express.json())
+    app.use('/api/admin/moderation', createAdminModerationRouter({ store }))
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}/api/admin/moderation`
+
+    try {
+      // Regular moderator cannot add/promote themselves -> 403
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/moderators`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_mod' },
+            body: JSON.stringify({ uid: 'mod_reg', role: 'senior_moderator' }),
+          })
+        ).status,
+        403
+      )
+
+      // Cannot demote or revoke the last active senior moderator -> 400
+      assert.equal(
+        (
+          await fetch(`${baseUrl}/moderators/sr_only`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_sr' },
+            body: JSON.stringify({ role: 'moderator' }),
+          })
+        ).status,
+        400
+      )
+      assert.equal(
+        (await fetch(`${baseUrl}/moderators/sr_only`, { method: 'DELETE', headers: { Authorization: 'Bearer tok_sr' } })).status,
+        400
+      )
+
+      // Adding a new moderator records immutable moderator_added audit log
+      const addRes = await fetch(`${baseUrl}/moderators`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_sr' },
+        body: JSON.stringify({ uid: 'mod_new', email: 'new@travelmate.test', role: 'viewer' }),
+      })
+      assert.equal(addRes.status, 201)
+      const audits = await store.listAudit({ eventScope: 'moderator', page: 1, pageSize: 10 })
+      assert.ok(audits.items.some((a) => a.action === 'moderator_added' && a.targetUid === 'mod_new'))
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+    }
+  })
+
+  it('30. Phase 3.2: fails closed with HTTP 503 (Retry-After) in production when Postgres is unavailable and validates Phase 3.2 migration', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rpt-30-'))
+    const outboxFile = path.join(tmpDir, 'outbox.json')
+    const outbox = new FileReportOutboxStore(outboxFile)
+    const verifier: ReportTargetVerifier = { verifyTarget: async () => ({ exists: true, authorized: true }) }
+    setTestTokenVerifier(async () => ({
+      uid: 'alice',
+      email: 'alice@example.com',
+      emailVerified: true,
+      phoneNumber: '',
+      signInProvider: 'password',
+      isAnonymous: false,
+      isVerifiedAccount: true,
+      expiresAtSec: Math.floor(Date.now() / 1000) + 3600,
+      issuedAtSec: Math.floor(Date.now() / 1000),
+      idToken: 'tok_alice',
+    }))
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use(
+      '/api',
+      createReportingRouter({
+        store: new UnconfiguredModerationReportStore(),
+        outbox,
+        targetVerifier: verifier,
+        adminToken: 'ops-secret',
+        requireDurableStore: true,
+      })
+    )
+    const srv = http.createServer(app)
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}`
+
+    try {
+      const res = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_alice' },
+        body: JSON.stringify({ targetType: 'post', targetId: 'post_1', targetUid: 'bob', reason: 'spam' }),
+      })
+      assert.equal(res.status, 503)
+      assert.equal(res.headers.get('retry-after'), '30')
+      const json = (await res.json()) as any
+      assert.equal(json.ok, false)
+      assert.equal(json.retryable, true)
+      assert.equal(json.code, 'DURABLE_STORAGE_UNAVAILABLE')
+      assert.equal(fs.existsSync(outboxFile), false) // Must NOT silently fall back to ephemeral file in prod
+
+      // Verify Phase 3.2 migration invariants
+      const phase32Migration = fs.readFileSync(
+        path.resolve(process.cwd(), 'supabase/migrations/20261223_phase32_admin_moderation.sql'),
+        'utf8'
+      )
+      assert.ok(phase32Migration.includes('moderation_moderators'))
+      assert.ok(phase32Migration.includes('moderation_user_actions'))
+      assert.ok(phase32Migration.includes("'resolved'"))
+      assert.ok(phase32Migration.includes("'rejected'"))
+      assert.ok(phase32Migration.includes('add column if not exists version integer'))
+      assert.ok(phase32Migration.includes('revoke all on table public.moderation_moderators from anon, authenticated'))
+      assert.ok(phase32Migration.includes('revoke all on table public.moderation_user_actions from anon, authenticated'))
+      assert.ok(phase32Migration.includes('trg_moderation_audit_immutable'))
+    } finally {
+      setTestTokenVerifier(null)
+      srv.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('31. Phase 3.3 PostgREST contract E2E: report submit, auth/spoof rejection, dedup, evidence audit, RBAC, 409 concurrency, DB revocation over bootstrap, outage 503 & recovery', async () => {
+    const reports = new Map<string, any>()
+    const audits: any[] = []
+    const moderators = new Map<string, any>()
+    const userActions = new Map<string, any>()
+    let auditSeq = 1
+    let dbDown = false
+
+    const pgServer = http.createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      if (dbDown) {
+        res.statusCode = 503
+        res.end(JSON.stringify({ message: 'Simulated database outage' }))
+        return
+      }
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+      const table = parsed.pathname.replace(/^\/rest\/v1\//, '')
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.from(c))
+      const rawBody = Buffer.concat(chunks).toString('utf8')
+      const body = rawBody ? JSON.parse(rawBody) : null
+      const prefer = String(req.headers.prefer || '')
+
+      const matchEq = (rowVal: any, filterVal: string | null) => {
+        if (!filterVal || !filterVal.startsWith('eq.')) return true
+        return String(rowVal ?? '') === filterVal.slice(3)
+      }
+
+      if (table === 'moderation_reports') {
+        if (req.method === 'HEAD') {
+          let list = Array.from(reports.values())
+          const statusF = parsed.searchParams.get('review_status')
+          if (statusF?.startsWith('eq.')) list = list.filter((r) => r.review_status === statusF.slice(3))
+          else if (statusF?.startsWith('in.(')) {
+            const set = new Set(statusF.slice(4, -1).split(','))
+            list = list.filter((r) => set.has(r.review_status))
+          }
+          res.setHeader('content-range', `0-0/${list.length}`)
+          res.statusCode = 200
+          res.end()
+          return
+        }
+        if (req.method === 'GET') {
+          let list = Array.from(reports.values())
+          if (parsed.searchParams.get('idempotency_key')) {
+            list = list.filter((r) => matchEq(r.idempotency_key, parsed.searchParams.get('idempotency_key')))
+          }
+          if (parsed.searchParams.get('report_id')) {
+            list = list.filter((r) => matchEq(r.report_id, parsed.searchParams.get('report_id')))
+          }
+          if (parsed.searchParams.get('reporter_uid')) {
+            list = list.filter((r) => matchEq(r.reporter_uid, parsed.searchParams.get('reporter_uid')))
+          }
+          if (parsed.searchParams.get('or')) {
+            // Confirm strict allowlist prevented PostgREST operator injection in search query
+            const orExpr = parsed.searchParams.get('or') || ''
+            assert.equal(orExpr.includes(';'), false)
+            assert.equal(orExpr.includes('),'), false)
+          }
+          res.setHeader('content-range', `0-${Math.max(0, list.length - 1)}/${list.length}`)
+          res.statusCode = 200
+          res.end(JSON.stringify(list))
+          return
+        }
+        if (req.method === 'POST') {
+          const dup = Array.from(reports.values()).find((r) => r.idempotency_key === body.idempotency_key)
+          if (dup) {
+            res.statusCode = 201
+            res.end(JSON.stringify([]))
+            return
+          }
+          const saved = { version: 1, ...body }
+          reports.set(saved.report_id, saved)
+          res.statusCode = 201
+          res.end(JSON.stringify([saved]))
+          return
+        }
+        if (req.method === 'PATCH') {
+          const id = (parsed.searchParams.get('report_id') || '').replace(/^eq\./, '')
+          const verStr = (parsed.searchParams.get('version') || '').replace(/^eq\./, '')
+          const existing = reports.get(id)
+          if (!existing || (verStr && Number(existing.version) !== Number(verStr))) {
+            res.statusCode = 200
+            res.end(JSON.stringify([]))
+            return
+          }
+          const next = { ...existing, ...body }
+          reports.set(id, next)
+          res.statusCode = 200
+          res.end(JSON.stringify([next]))
+          return
+        }
+      }
+
+      if (table === 'moderation_audit_log') {
+        if (req.method === 'GET') {
+          let list = audits.slice()
+          if (parsed.searchParams.get('report_id')) {
+            list = list.filter((a) => matchEq(a.report_id, parsed.searchParams.get('report_id')))
+          }
+          res.setHeader('content-range', `0-${Math.max(0, list.length - 1)}/${list.length}`)
+          res.statusCode = 200
+          res.end(JSON.stringify(list))
+          return
+        }
+        if (req.method === 'POST') {
+          audits.push({ id: auditSeq++, ...body })
+          res.statusCode = 201
+          res.end(prefer.includes('minimal') ? '' : JSON.stringify([{ id: auditSeq - 1, ...body }]))
+          return
+        }
+      }
+
+      if (table === 'moderation_moderators') {
+        if (req.method === 'HEAD') {
+          let list = Array.from(moderators.values())
+          if (parsed.searchParams.get('status')) {
+            list = list.filter((m) => matchEq(m.status, parsed.searchParams.get('status')))
+          }
+          if (parsed.searchParams.get('role')) {
+            list = list.filter((m) => matchEq(m.role, parsed.searchParams.get('role')))
+          }
+          res.setHeader('content-range', `0-0/${list.length}`)
+          res.statusCode = 200
+          res.end()
+          return
+        }
+        if (req.method === 'GET') {
+          let list = Array.from(moderators.values())
+          if (parsed.searchParams.get('uid')) {
+            list = list.filter((m) => matchEq(m.uid, parsed.searchParams.get('uid')))
+          }
+          res.statusCode = 200
+          res.end(JSON.stringify(list))
+          return
+        }
+        if (req.method === 'POST') {
+          const prev = moderators.get(body.uid)
+          const saved = { created_at: prev?.created_at || new Date().toISOString(), ...prev, ...body }
+          moderators.set(saved.uid, saved)
+          res.statusCode = 201
+          res.end(JSON.stringify([saved]))
+          return
+        }
+      }
+
+      if (table === 'moderation_user_actions') {
+        if (req.method === 'GET') {
+          let list = Array.from(userActions.values())
+          if (parsed.searchParams.get('report_id')) {
+            list = list.filter((a) => matchEq(a.report_id, parsed.searchParams.get('report_id')))
+          }
+          if (parsed.searchParams.get('target_uid')) {
+            list = list.filter((a) => matchEq(a.target_uid, parsed.searchParams.get('target_uid')))
+          }
+          res.statusCode = 200
+          res.end(JSON.stringify(list))
+          return
+        }
+        if (req.method === 'POST') {
+          if (body.idempotency_key) {
+            const dup = Array.from(userActions.values()).find((a) => a.idempotency_key === body.idempotency_key)
+            if (dup) {
+              res.statusCode = 409
+              res.end(JSON.stringify({ message: 'Duplicate enforcement action' }))
+              return
+            }
+          }
+          userActions.set(body.action_id, { ...body })
+          res.statusCode = 201
+          res.end('')
+          return
+        }
+        if (req.method === 'PATCH') {
+          const id = (parsed.searchParams.get('action_id') || '').replace(/^eq\./, '')
+          const existing = userActions.get(id)
+          if (!existing) {
+            res.statusCode = 200
+            res.end(JSON.stringify([]))
+            return
+          }
+          const next = { ...existing, ...body }
+          userActions.set(id, next)
+          res.statusCode = 200
+          res.end(JSON.stringify([next]))
+          return
+        }
+      }
+
+      res.statusCode = 404
+      res.end(JSON.stringify({ error: 'Not found' }))
+    })
+
+    await new Promise<void>((resolve) => pgServer.listen(0, '127.0.0.1', () => resolve()))
+    const pgUrl = `http://127.0.0.1:${(pgServer.address() as any).port}`
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-p33-'))
+    const outboxFile = path.join(tmpDir, 'outbox.json')
+
+    const tokenMap: Record<string, VerifiedAuthUser> = {
+      tok_user: makeVerifiedUser({ uid: 'user_1', email: 'u1@example.com' }),
+      tok_viewer: makeVerifiedUser({ uid: 'mod_viewer', email: 'viewer@example.com' }),
+      tok_mod: makeVerifiedUser({ uid: 'mod_regular', email: 'mod@example.com' }),
+      tok_senior: makeVerifiedUser({ uid: 'mod_senior', email: 'senior@example.com' }),
+    }
+    setTestTokenVerifier(async (tok) => {
+      const u = tokenMap[tok]
+      if (!u) throw new Error('Invalid token')
+      return u
+    })
+
+    moderators.set('mod_viewer', {
+      uid: 'mod_viewer',
+      email: 'viewer@example.com',
+      role: 'viewer',
+      status: 'active',
+      added_by_uid: 'mod_senior',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    moderators.set('mod_regular', {
+      uid: 'mod_regular',
+      email: 'mod@example.com',
+      role: 'moderator',
+      status: 'active',
+      added_by_uid: 'mod_senior',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    moderators.set('mod_senior', {
+      uid: 'mod_senior',
+      email: 'senior@example.com',
+      role: 'senior_moderator',
+      status: 'active',
+      added_by_uid: 'bootstrap',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+
+    const verifier: ReportTargetVerifier = {
+      verifyTarget: async () => ({ exists: true, authorized: true }),
+    }
+    const reportStore = new PostgresRestModerationReportStore(pgUrl, 'test-service-key')
+    const adminStore = new PostgresRestAdminModerationStore(pgUrl, 'test-service-key')
+
+    const app = express()
+    app.use(express.json({ limit: '1mb' }))
+    app.use(
+      '/api',
+      createReportingRouter({
+        store: reportStore,
+        outbox: new FileReportOutboxStore(outboxFile),
+        targetVerifier: verifier,
+        requireDurableStore: true,
+      })
+    )
+    app.use(
+      '/api/admin/moderation',
+      createAdminModerationRouter({
+        store: adminStore,
+        contentExecutor: new UnconfiguredContentRemovalExecutor(),
+        // Verify DB revocation overrides env bootstrap immediately
+        bootstrapUids: new Set(['mod_regular']),
+      })
+    )
+
+    const apiSrv = http.createServer(app)
+    await new Promise<void>((resolve) => apiSrv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(apiSrv.address() as any).port}`
+
+    try {
+      // Scenario 2: unauthenticated submission rejected
+      const unauthRes = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetType: 'post', targetId: 'post_a', targetUid: 'bad_actor', reason: 'spam' }),
+      })
+      assert.equal(unauthRes.status, 401)
+
+      // Scenario 3: spoofed reporterUid rejected
+      const spoofRes = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_user' },
+        body: JSON.stringify({
+          reporterUid: 'someone_else',
+          targetType: 'post',
+          targetId: 'post_a',
+          targetUid: 'bad_actor',
+          reason: 'spam',
+        }),
+      })
+      assert.equal(spoofRes.status, 403)
+
+      // Scenario 1 & 4: valid authenticated report persists in PostgREST
+      const submitRes = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_user' },
+        body: JSON.stringify({
+          targetType: 'story',
+          targetId: 'story_123',
+          targetUid: 'bad_actor',
+          reason: 'harassment',
+          details: 'Abusive travel story',
+        }),
+      })
+      assert.equal(submitRes.status, 201)
+      const submitted = (await submitRes.json()) as any
+      assert.equal(submitted.ingestionStatus, 'ingested')
+      assert.equal(reports.size, 1)
+
+      // Search injection hardening check
+      const searchRes = await fetch(
+        `${baseUrl}/api/admin/moderation/reports?search=${encodeURIComponent('case),is_admin.eq.true;drop')}`,
+        { headers: { Authorization: 'Bearer tok_mod' } }
+      )
+      assert.equal(searchRes.status, 200)
+
+      // Scenario 5 & 6: moderator investigates & evidence access writes immutable audit row
+      const detailRes = await fetch(`${baseUrl}/api/admin/moderation/reports/${submitted.reportId}`, {
+        headers: { Authorization: 'Bearer tok_mod' },
+      })
+      assert.equal(detailRes.status, 200)
+      const evRes = await fetch(`${baseUrl}/api/admin/moderation/reports/${submitted.reportId}/evidence`, {
+        headers: { Authorization: 'Bearer tok_mod' },
+      })
+      assert.equal(evRes.status, 200)
+      const evJson = (await evRes.json()) as any
+      assert.equal(evJson.messageBodyAvailable, false)
+      assert.ok(audits.some((a) => a.report_id === submitted.reportId && a.action === 'evidence_accessed'))
+
+      // Scenario 7: viewer cannot enforce or inspect evidence
+      const viewerEnforceRes = await fetch(`${baseUrl}/api/admin/moderation/reports/${submitted.reportId}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_viewer' },
+        body: JSON.stringify({ action: 'start_review', expectedVersion: 1 }),
+      })
+      assert.equal(viewerEnforceRes.status, 403)
+
+      // Scenario 8: senior moderator assigns case; regular moderator cannot assign others
+      const modAssignOther = await fetch(`${baseUrl}/api/admin/moderation/reports/${submitted.reportId}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_mod' },
+        body: JSON.stringify({ action: 'assign', assigneeUid: 'mod_viewer', expectedVersion: 1 }),
+      })
+      assert.equal(modAssignOther.status, 403)
+
+      const seniorAssign = await fetch(`${baseUrl}/api/admin/moderation/reports/${submitted.reportId}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_senior' },
+        body: JSON.stringify({ action: 'assign', assigneeUid: 'mod_regular', expectedVersion: 1 }),
+      })
+      assert.equal(seniorAssign.status, 200)
+      const assignedJson = (await seniorAssign.json()) as any
+      assert.equal(assignedJson.report.version, 2)
+
+      // Scenario 9: stale expectedVersion returns HTTP 409 Conflict
+      const staleAction = await fetch(`${baseUrl}/api/admin/moderation/reports/${submitted.reportId}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_mod' },
+        body: JSON.stringify({ action: 'start_review', expectedVersion: 1 }),
+      })
+      assert.equal(staleAction.status, 409)
+
+      // Scenario 10: revoking moderator (even when listed in bootstrapUids!) immediately revokes access
+      const revokeRes = await fetch(`${baseUrl}/api/admin/moderation/moderators/mod_regular`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer tok_senior' },
+      })
+      assert.equal(revokeRes.status, 200)
+      const revokedAttempt = await fetch(`${baseUrl}/api/admin/moderation/me`, {
+        headers: { Authorization: 'Bearer tok_mod' },
+      })
+      assert.equal(revokedAttempt.status, 403)
+
+      // Last active senior moderator cannot be revoked
+      const revokeLastSenior = await fetch(`${baseUrl}/api/admin/moderation/moderators/mod_senior`, {
+        method: 'DELETE',
+        headers: { Authorization: 'Bearer tok_senior' },
+      })
+      assert.equal(revokeLastSenior.status, 400)
+
+      // Scenario 13: DB outage produces truthful retryable 503 with zero ephemeral fallback file
+      dbDown = true
+      const outageRes = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_user' },
+        body: JSON.stringify({
+          targetType: 'post',
+          targetId: 'post_outage',
+          targetUid: 'bad_actor',
+          reason: 'spam',
+        }),
+      })
+      assert.equal(outageRes.status, 503)
+      const outageJson = (await outageRes.json()) as any
+      assert.equal(outageJson.retryable, true)
+      assert.equal(fs.existsSync(outboxFile), false)
+
+      // Scenario 14: DB recovery creates report once and duplicate retry produces zero duplicate rows
+      dbDown = false
+      const recover1 = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_user' },
+        body: JSON.stringify({
+          targetType: 'post',
+          targetId: 'post_outage',
+          targetUid: 'bad_actor',
+          reason: 'spam',
+        }),
+      })
+      assert.equal(recover1.status, 201)
+      const recover2 = await fetch(`${baseUrl}/api/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_user' },
+        body: JSON.stringify({
+          targetType: 'post',
+          targetId: 'post_outage',
+          targetUid: 'bad_actor',
+          reason: 'spam',
+        }),
+      })
+      assert.equal(recover2.status, 200)
+      assert.equal(((await recover2.json()) as any).duplicate, true)
+      assert.equal(reports.size, 2)
+    } finally {
+      setTestTokenVerifier(null)
+      apiSrv.close()
+      pgServer.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('32. Phase 3.3 Content Enforcement Executor: canonical paths, ownership safety, idempotency, IAM pending, failure recording & retry (Scenarios 11 & 12)', async () => {
+    const docs = new Map<string, { fields: Record<string, any>; updateTime: string }>()
+    docs.set('sharedFeed/post_target', {
+      fields: { authorUid: { stringValue: 'author_bad' }, itemType: { stringValue: 'post' } },
+      updateTime: '2026-12-24T00:00:01Z',
+    })
+    docs.set('sharedFeed/post_unrelated', {
+      fields: { authorUid: { stringValue: 'author_good' }, itemType: { stringValue: 'post' } },
+      updateTime: '2026-12-24T00:00:01Z',
+    })
+    docs.set('sharedFeed/reel_target', {
+      fields: { authorUid: { stringValue: 'author_bad' }, itemType: { stringValue: 'reel' } },
+      updateTime: '2026-12-24T00:00:01Z',
+    })
+    docs.set('sharedFeed/post_target/comments/c_bad', {
+      fields: { authorUid: { stringValue: 'author_bad' } },
+      updateTime: '2026-12-24T00:00:01Z',
+    })
+    docs.set('stories/story_bad', {
+      fields: { ownerUid: { stringValue: 'author_bad' } },
+      updateTime: '2026-12-24T00:00:01Z',
+    })
+
+    let simulateDeleteError = false
+    let simulateForbidden = false
+
+    const fsMock = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+      const prefix = '/v1/projects/proj-test/databases/(default)/documents/'
+      if (!parsed.pathname.startsWith(prefix)) {
+        res.statusCode = 404
+        res.end(JSON.stringify({ error: 'bad path' }))
+        return
+      }
+      const docPath = parsed.pathname.slice(prefix.length).split('/').map(decodeURIComponent).join('/')
+      if (simulateForbidden) {
+        res.statusCode = 403
+        res.end(JSON.stringify({ error: 'IAM denied' }))
+        return
+      }
+      if (req.method === 'GET') {
+        const doc = docs.get(docPath)
+        if (!doc) {
+          res.statusCode = 404
+          res.end(JSON.stringify({ error: 'not found' }))
+          return
+        }
+        res.statusCode = 200
+        res.end(JSON.stringify(doc))
+        return
+      }
+      if (req.method === 'DELETE') {
+        if (simulateDeleteError) {
+          res.statusCode = 500
+          res.end(JSON.stringify({ error: 'upstream boom' }))
+          return
+        }
+        const doc = docs.get(docPath)
+        if (!doc) {
+          res.statusCode = 404
+          res.end(JSON.stringify({ error: 'not found' }))
+          return
+        }
+        const expectedUpdateTime = parsed.searchParams.get('currentDocument.updateTime')
+        assert.equal(expectedUpdateTime, doc.updateTime)
+        docs.delete(docPath)
+        res.statusCode = 200
+        res.end(JSON.stringify({}))
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => fsMock.listen(0, '127.0.0.1', () => resolve()))
+    const apiBaseUrl = `http://127.0.0.1:${(fsMock.address() as any).port}`
+
+    try {
+      // Path resolver blocks private messages & path traversal
+      assert.equal(
+        resolveEnforcementTarget({ targetType: 'message', targetId: 'm1', contextId: 'chat1' }).supported,
+        false
+      )
+      assert.equal(
+        resolveEnforcementTarget({ targetType: 'post', targetId: '../users/secret', contextId: '' }).supported,
+        false
+      )
+      assert.notEqual(
+        computeEnforcementIdempotencyKey({ reportId: 'r1', targetType: 'post', targetId: 'p1', contextId: '' }),
+        computeEnforcementIdempotencyKey({ reportId: 'r2', targetType: 'post', targetId: 'p1', contextId: '' })
+      )
+
+      const executor = new FirestoreAdminRestContentRemovalExecutor({
+        projectId: 'proj-test',
+        databaseId: '(default)',
+        apiBaseUrl,
+        getAccessToken: async () => 'mock-adc-token',
+      })
+
+      // Refuse deletion when owner UID does not match reported user
+      const mismatch = await executor.removeContent({
+        reportId: 'r_mismatch',
+        caseRef: 'CASE-20261224-MISMATCH',
+        actionId: 'a1',
+        actorUid: 'mod_senior',
+        targetUid: 'author_bad',
+        targetType: 'post',
+        targetId: 'post_unrelated',
+        contextId: 'post_unrelated',
+        reason: 'Wrong author reported',
+      })
+      assert.equal(mismatch.status, 'failed')
+      assert.equal(mismatch.executed, false)
+      assert.equal(mismatch.errorCode, 'OWNERSHIP_MISMATCH')
+      assert.equal(docs.has('sharedFeed/post_unrelated'), true)
+
+      // Refuse deletion when itemType mismatches report type
+      const typeMismatch = await executor.removeContent({
+        reportId: 'r_type',
+        caseRef: 'CASE-20261224-TYPE0001',
+        actionId: 'a2',
+        actorUid: 'mod_senior',
+        targetUid: 'author_bad',
+        targetType: 'post',
+        targetId: 'reel_target',
+        contextId: 'reel_target',
+        reason: 'Wrong item type',
+      })
+      assert.equal(typeMismatch.status, 'failed')
+      assert.equal(typeMismatch.errorCode, 'TARGET_TYPE_MISMATCH')
+      assert.equal(docs.has('sharedFeed/reel_target'), true)
+
+      // IAM 403 maps truthfully to pending
+      simulateForbidden = true
+      const iamPending = await executor.removeContent({
+        reportId: 'r_iam',
+        caseRef: 'CASE-20261224-IAM00001',
+        actionId: 'a3',
+        actorUid: 'mod_senior',
+        targetUid: 'author_bad',
+        targetType: 'story',
+        targetId: 'story_bad',
+        contextId: 'story_bad',
+        reason: 'Policy violation',
+      })
+      assert.equal(iamPending.status, 'pending')
+      assert.equal(iamPending.executed, false)
+      assert.equal(iamPending.errorCode, 'IAM_PERMISSION_DENIED')
+      simulateForbidden = false
+
+      // Upstream 500 failure tracked honestly via router & retried to executed
+      const memStore = new InMemoryAdminModerationStore()
+      memStore.seedModerator({
+        uid: 'mod_senior',
+        email: 'senior@example.com',
+        displayName: 'Senior',
+        role: 'senior_moderator',
+        status: 'active',
+        addedByUid: 'bootstrap',
+        createdAtIso: new Date().toISOString(),
+        updatedAtIso: new Date().toISOString(),
+      })
+      const baseReport: AdminModerationReport = {
+        reportId: 'rpt_enforce_1',
+        caseRef: 'CASE-20261224-ENF00001',
+        reporterUid: 'user_r',
+        targetUid: 'author_bad',
+        targetId: 'post_target',
+        reason: 'spam',
+        contextType: 'post',
+        contextId: 'post_target',
+        evidenceRef: 'post:post_target',
+        details: 'Spam post',
+        reviewStatus: 'in_review',
+        severity: 'normal',
+        assignedAdminUid: 'mod_senior',
+        suspiciousFlag: false,
+        suspiciousReason: null,
+        duplicateOfReportId: null,
+        version: 1,
+        resolutionReason: null,
+        resolvedAtIso: null,
+        enforcementAction: null,
+        createdAtIso: new Date().toISOString(),
+        updatedAtIso: new Date().toISOString(),
+      }
+      memStore.seedReport(baseReport)
+
+      setTestTokenVerifier(async () => makeVerifiedUser({ uid: 'mod_senior', email: 'senior@example.com' }))
+      const app = express()
+      app.use(express.json())
+      app.use(
+        '/api/admin/moderation',
+        createAdminModerationRouter({ store: memStore, contentExecutor: executor })
+      )
+      const modSrv = http.createServer(app)
+      await new Promise<void>((resolve) => modSrv.listen(0, '127.0.0.1', () => resolve()))
+      const modUrl = `http://127.0.0.1:${(modSrv.address() as any).port}`
+
+      try {
+        simulateDeleteError = true
+        const failRes = await fetch(`${modUrl}/api/admin/moderation/reports/rpt_enforce_1/actions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok_s' },
+          body: JSON.stringify({ action: 'remove_content', expectedVersion: 1, reason: 'Confirmed spam' }),
+        })
+        assert.equal(failRes.status, 200)
+        const failJson = (await failRes.json()) as any
+        assert.equal(failJson.enforcementStatus, 'failed')
+        assert.equal(failJson.upstreamContentDeletionExecuted, false)
+        assert.equal(docs.has('sharedFeed/post_target'), true)
+        assert.equal(docs.has('sharedFeed/post_unrelated'), true)
+
+        // Retry after upstream recovers -> executed, only target doc deleted
+        simulateDeleteError = false
+        const retryRes = await fetch(`${modUrl}/api/admin/moderation/reports/rpt_enforce_1/enforcement/retry`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok_s' },
+        })
+        assert.equal(retryRes.status, 200)
+        const retryJson = (await retryRes.json()) as any
+        assert.equal(retryJson.enforcementStatus, 'executed')
+        assert.equal(retryJson.upstreamContentDeletionExecuted, true)
+        assert.equal(docs.has('sharedFeed/post_target'), false)
+        assert.equal(docs.has('sharedFeed/post_unrelated'), true)
+
+        // Repeat retry is idempotent
+        const repeatRes = await fetch(`${modUrl}/api/admin/moderation/reports/rpt_enforce_1/enforcement/retry`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer tok_s' },
+        })
+        assert.equal(((await repeatRes.json()) as any).alreadyExecuted, true)
+
+        // Comment & story & reel removal succeed cleanly; unrelated docs untouched
+        const commentDel = await executor.removeContent({
+          reportId: 'r_c', caseRef: 'CASE-20261224-CMT00001', actionId: 'ac', actorUid: 'mod_senior',
+          targetUid: 'author_bad', targetType: 'comment', targetId: 'c_bad', contextId: 'post_target', reason: 'abuse',
+        })
+        const reelDel = await executor.removeContent({
+          reportId: 'r_rl', caseRef: 'CASE-20261224-REL00001', actionId: 'ar', actorUid: 'mod_senior',
+          targetUid: 'author_bad', targetType: 'reel', targetId: 'reel_target', contextId: 'reel_target', reason: 'scam',
+        })
+        const storyDel = await executor.removeContent({
+          reportId: 'r_st', caseRef: 'CASE-20261224-STR00001', actionId: 'as', actorUid: 'mod_senior',
+          targetUid: 'author_bad', targetType: 'story', targetId: 'story_bad', contextId: 'story_bad', reason: 'harassment',
+        })
+        assert.equal(commentDel.status, 'executed')
+        assert.equal(reelDel.status, 'executed')
+        assert.equal(storyDel.status, 'executed')
+        assert.equal(docs.has('sharedFeed/post_unrelated'), true)
+
+        // Already-deleted doc is idempotent executed
+        const alreadyGone = await executor.removeContent({
+          reportId: 'r_st', caseRef: 'CASE-20261224-STR00001', actionId: 'as2', actorUid: 'mod_senior',
+          targetUid: 'author_bad', targetType: 'story', targetId: 'story_bad', contextId: 'story_bad', reason: 'harassment',
+        })
+        assert.equal(alreadyGone.status, 'executed')
+        assert.equal(alreadyGone.alreadyRemoved, true)
+
+        const audits = memStore.getAllAuditsRaw()
+        assert.ok(audits.some((a) => a.action === 'enforcement_requested'))
+        assert.ok(audits.some((a) => a.action === 'enforcement_failed'))
+        assert.ok(audits.some((a) => a.action === 'enforcement_executed'))
+      } finally {
+        setTestTokenVerifier(null)
+        modSrv.close()
+      }
+    } finally {
+      fsMock.close()
+    }
+  })
+
+  it('33. Phase 3.3 Readiness & Migration Invariants: moderation schema probe detects missing Phase 3.3 columns; SQL migration and CI workflow stay hardened', async () => {
+    let missingEnforcementColumn = false
+    const probeSrv = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      const url = req.url || ''
+      if (url.includes('moderation_user_actions') && missingEnforcementColumn) {
+        res.statusCode = 400
+        res.end(JSON.stringify({ message: 'column enforcement_status does not exist' }))
+        return
+      }
+      res.statusCode = 200
+      res.end(JSON.stringify([]))
+    })
+    await new Promise<void>((resolve) => probeSrv.listen(0, '127.0.0.1', () => resolve()))
+    const probeUrl = `http://127.0.0.1:${(probeSrv.address() as any).port}`
+
+    try {
+      const okReport = await evaluateProductionReadiness({
+        productionMode: true,
+        probeExternal: true,
+        credentialKind: 'postgres-rest',
+        rateLimitKind: 'redis-rest',
+        geminiConfigured: true,
+        env: {
+          CREDENTIALS_STORE_URL: probeUrl,
+          CREDENTIALS_SERVICE_KEY: 'svc-key',
+          RATE_LIMIT_REDIS_URL: 'http://127.0.0.1:1',
+          RATE_LIMIT_REDIS_TOKEN: 'tok',
+        },
+      })
+      assert.equal(okReport.checks.moderationStore?.status, 'ok')
+      assert.equal(okReport.checks.moderationStore?.migrationApplied, true)
+
+      missingEnforcementColumn = true
+      const missingReport = await evaluateProductionReadiness({
+        productionMode: true,
+        probeExternal: true,
+        credentialKind: 'postgres-rest',
+        rateLimitKind: 'redis-rest',
+        geminiConfigured: true,
+        env: {
+          CREDENTIALS_STORE_URL: probeUrl,
+          CREDENTIALS_SERVICE_KEY: 'svc-key',
+          RATE_LIMIT_REDIS_URL: 'http://127.0.0.1:1',
+          RATE_LIMIT_REDIS_TOKEN: 'tok',
+        },
+      })
+      assert.equal(missingReport.checks.moderationStore?.status, 'error')
+      assert.equal(missingReport.checks.moderationStore?.migrationApplied, false)
+    } finally {
+      probeSrv.close()
+    }
+
+    const phase33Migration = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261224_phase33_enforcement_lifecycle.sql'),
+      'utf8'
+    )
+    assert.ok(phase33Migration.includes("'story'"))
+    assert.ok(phase33Migration.includes("'requested', 'pending', 'executed', 'failed'"))
+    assert.ok(phase33Migration.includes('idx_moderation_user_actions_idempotency'))
+    assert.ok(phase33Migration.includes('enforcement_requested'))
+    assert.ok(phase33Migration.includes('enforcement_pending_iam'))
+    assert.ok(phase33Migration.includes('enforcement_executed'))
+    assert.ok(phase33Migration.includes('enforcement_failed'))
+    assert.ok(phase33Migration.includes('trg_moderation_audit_immutable'))
+
+    const ciWorkflow = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/security-verification.yml'),
+      'utf8'
+    )
+    assert.ok(ciWorkflow.includes('java-version: \'21\''))
+    assert.ok(ciWorkflow.includes('firebase emulators:exec --only firestore --project demo-travelmate'))
+    assert.ok(ciWorkflow.includes('npm run test:security'))
+    assert.ok(ciWorkflow.includes('npm run lint'))
+    assert.ok(ciWorkflow.includes('npm run build'))
+    assert.equal(ciWorkflow.includes('secrets.'), false)
+  })
+
+  it('34. Phase 3.4: fails closed (503) in production on Redis outage, rejects Redis command errors, verifies adminModeration policy, contentEnforcement readiness, CI lockfile & dependency floors', async () => {
+    let mode: 'ok' | 'cmd_error' | 'invalid_count' | 'outage' = 'ok'
+    const redisSrv = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      if (mode === 'outage') {
+        res.statusCode = 503
+        res.end(JSON.stringify({ error: 'Redis down' }))
+        return
+      }
+      if (mode === 'cmd_error') {
+        res.statusCode = 200
+        res.end(JSON.stringify([{ error: 'NOPERM' }, { result: 1 }]))
+        return
+      }
+      if (mode === 'invalid_count') {
+        res.statusCode = 200
+        res.end(JSON.stringify([{ result: 0 }, { result: 1 }]))
+        return
+      }
+      res.statusCode = 200
+      res.end(JSON.stringify([{ result: 1 }, { result: 1 }]))
+    })
+    await new Promise<void>((resolve) => redisSrv.listen(0, '127.0.0.1', () => resolve()))
+    const redisUrl = `http://127.0.0.1:${(redisSrv.address() as any).port}`
+
+    const prevStore = new InMemoryRateLimitStore()
+    try {
+      const prodRedis = new RedisRestRateLimitStore(redisUrl, 'tok', new InMemoryRateLimitStore(), {
+        failClosedInProduction: true,
+      })
+      assert.equal(prodRedis.getStats().failClosedInProduction, true)
+      setRateLimitStore(prodRedis)
+
+      const adminPolicy = RATE_LIMIT_POLICIES.adminModeration()
+      assert.equal(adminPolicy.name, 'admin_mod_user')
+
+      // Healthy Redis allows request
+      const okRes = await prodRedis.increment('admin_mod_user:mod1', 60_000, 10)
+      assert.equal(okRes.allowed, true)
+      assert.equal(okRes.degraded, false)
+
+      // Command-level error MUST NOT silently count as 1; must fail closed in prod
+      mode = 'cmd_error'
+      for (const prefix of ['auth_fail_user:a', 'live_ticket_user:a', 'ai_user:a', 'reports_user_hour:a', 'admin_mod_user:a']) {
+        const res = await prodRedis.increment(prefix, 60_000, 10)
+        assert.equal(res.allowed, false, `Expected fail-closed for ${prefix}`)
+        assert.equal(res.serviceUnavailable, true, `Expected serviceUnavailable for ${prefix}`)
+        assert.equal(res.retryAfterSec, 15)
+      }
+
+      // Invalid zero count MUST fail closed
+      mode = 'invalid_count'
+      const invalidRes = await prodRedis.increment('auth_fail_ip:1.2.3.4', 60_000, 10)
+      assert.equal(invalidRes.allowed, false)
+      assert.equal(invalidRes.serviceUnavailable, true)
+
+      // Express helper maps serviceUnavailable to HTTP 503 with Retry-After: 15
+      mode = 'outage'
+      const app = express()
+      app.get('/probe-rl', async (req, res) => {
+        const ok = await enforceHttpRateLimit(req, res, [
+          { policy: RATE_LIMIT_POLICIES.adminModeration(), key: 'mod_outage' },
+        ])
+        if (ok) res.json({ ok: true })
+      })
+      const httpSrv = http.createServer(app)
+      await new Promise<void>((resolve) => httpSrv.listen(0, '127.0.0.1', () => resolve()))
+      try {
+        const outResp = await fetch(`http://127.0.0.1:${(httpSrv.address() as any).port}/probe-rl`)
+        assert.equal(outResp.status, 503)
+        assert.equal(outResp.headers.get('retry-after'), '15')
+        const outJson = (await outResp.json()) as any
+        assert.equal(outJson.code, 'RATE_LIMIT_UNAVAILABLE')
+        assert.equal(outJson.retryable, true)
+      } finally {
+        httpSrv.close()
+      }
+
+      // Readiness reports contentEnforcement truthfully when disabled
+      const disabledReport = await evaluateProductionReadiness({
+        productionMode: false,
+        probeExternal: false,
+        credentialKind: 'file',
+        rateLimitKind: 'memory',
+        geminiConfigured: true,
+        env: { ENABLE_FIRESTORE_CONTENT_ENFORCEMENT: '' },
+      })
+      assert.equal(disabledReport.checks.contentEnforcement?.status, 'warning')
+      assert.equal(disabledReport.checks.contentEnforcement?.backend, 'unconfigured')
+
+      // Enabled with explicit token passes readiness check without claiming ADC probe
+      const tokenReport = await evaluateProductionReadiness({
+        productionMode: false,
+        probeExternal: false,
+        credentialKind: 'file',
+        rateLimitKind: 'memory',
+        geminiConfigured: true,
+        env: {
+          ENABLE_FIRESTORE_CONTENT_ENFORCEMENT: 'true',
+          FIRESTORE_ADMIN_ACCESS_TOKEN: 'ephemeral-test-token',
+        },
+      })
+      assert.equal(tokenReport.checks.contentEnforcement?.status, 'ok')
+      assert.equal(tokenReport.checks.contentEnforcement?.backend, 'firestore-adc-rest')
+    } finally {
+      setRateLimitStore(prevStore)
+      redisSrv.close()
+    }
+
+    // Verify lockfile-aware CI and dependency patch floors
+    const ciWorkflow = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/security-verification.yml'),
+      'utf8'
+    )
+    assert.ok(ciWorkflow.includes('bun install --frozen-lockfile'))
+    assert.ok(ciWorkflow.includes('bun audit --audit-level=high'))
+    assert.ok(ciWorkflow.includes('oven-sh/setup-bun@v2'))
+
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'))
+    assert.ok(String(pkg.dependencies.vite).includes('8.3.8'))
+    assert.equal(pkg.overrides['body-parser'], '^1.20.9')
+    assert.equal(pkg.overrides.dompurify, '^3.5.2')
+    assert.equal(pkg.overrides['es-toolkit'], '^1.53.1')
+    assert.equal(pkg.overrides.ws, '8.23.2')
   })
 })

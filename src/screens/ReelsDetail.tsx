@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Compass,
   EyeOff,
+  Flag,
   Heart,
   Link2,
   Loader2,
@@ -23,6 +24,7 @@ import {
   VolumeX,
 } from 'lucide-react'
 import { PostCommentsSheet } from '../components/PostCommentsSheet'
+import { ReportModal, type ReportTargetDescriptor } from '../components/ReportModal'
 import { ShareReelModal } from '../components/ShareReelModal'
 import { useAuth } from '../hooks/useAuth'
 import { DESTINATION_COVERS } from '../lib/destinationCovers'
@@ -102,6 +104,7 @@ export default function ReelsDetail() {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [playIndicator, setPlayIndicator] = useState<'play' | 'pause' | null>(null)
   const [heartBurstId, setHeartBurstId] = useState<number | null>(null)
+  const [reportTarget, setReportTarget] = useState<ReportTargetDescriptor | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [viewerProfile, setViewerProfile] = useState({
     fullName: 'Traveler',
@@ -879,6 +882,16 @@ export default function ReelsDetail() {
           }
           setFeedInteractionTick((v) => v + 1)
         }}
+        onReportComment={(comment) => {
+          if (!comment.authorUid) return
+          setReportTarget({
+            targetType: 'comment',
+            targetId: comment.id,
+            targetUid: comment.authorUid,
+            parentContextId: reel.id,
+            displayLabel: `Comment by ${comment.authorHandle || comment.authorName}`,
+          })
+        }}
         onToggleAllowComments={() => {
           if (reel.isRemoteShared) {
             toggleRemoteSharedAllowComments(reel.id, !reel.allowComments)
@@ -956,6 +969,25 @@ export default function ReelsDetail() {
               </button>
             )}
 
+            {!isOwner && reel.authorId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  setReportTarget({
+                    targetType: 'reel',
+                    targetId: reel.id,
+                    targetUid: reel.authorId!,
+                    displayLabel: reel.title || `${reel.authorHandle}'s reel`,
+                  })
+                }}
+                className="w-full min-h-[46px] px-3.5 rounded-2xl hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-3 text-sm font-semibold text-rose-600 cursor-pointer text-left"
+              >
+                <Flag className="w-4 h-4 shrink-0" />
+                <span>Report reel</span>
+              </button>
+            )}
+
             {isOwner && (
               <button
                 type="button"
@@ -977,6 +1009,15 @@ export default function ReelsDetail() {
           </div>
         </div>
       )}
+
+      <ReportModal
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(res) => {
+          showToast(res.duplicate ? 'Report already submitted' : 'Report submitted confidentially')
+        }}
+      />
     </div>
   )
 }

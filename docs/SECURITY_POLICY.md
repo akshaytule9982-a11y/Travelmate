@@ -39,29 +39,92 @@ Result: No user (not even the post author) can enumerate who liked a post/commen
 
 ---
 
-## 3. Report Moderation Readiness & Escalation Runbook
+## 3. Report Moderation Readiness & Escalation Runbook (Phase 3.1)
 
-### Storage & Access Control
-- Client submissions go to Firestore `/reports/{reportId}`: strictly **write-only** (`allow read, update, delete: if false`). Ordinary users can never read, modify, or delete any report (including their own or others' reports).
-- Self-reports (`targetUid == reporterUid`) and spoofed `reporterUid` are rejected by rules.
-- Server-side moderation triage and immutable action history are defined in `supabase/migrations/20261221_moderation_reports_audit.sql` (`moderation_reports` and `moderation_audit_log`), protected by RLS with **zero** `anon`/`authenticated` policies. Only internal admin tooling using a server-side service key or verified admin custom claim (`role == 'moderator' | 'admin'`) should read or update reports.
+### Standardized Report Categories & Severity Defaults
+All clients, backend APIs, Firestore rules, and Postgres migrations share a single category set (`src/lib/safetyConstants.ts`):
 
-### Review Lifecycle
-`open` → `in_review` → (`actioned` | `dismissed` | `escalated`)
+| Category ID | Label | Default Severity |
+| :--- | :--- | :--- |
+| `harassment` | Harassment or bullying | `high` |
+| `hate_discrimination` | Hate or discrimination | `high` |
+| `sexual_inappropriate` | Sexual or inappropriate content | `high` |
+| `scam_fraud` | Scam or fraud | `high` |
+| `spam` | Spam | `low` |
+| `impersonation` | Fake identity or impersonation | `high` |
+| `dangerous_travel_info` | Dangerous or misleading travel information | `normal` |
+| `threats_violence` | Threats or violence | `critical` |
+| `privacy_violation` | Privacy violation | `high` |
+| `other` | Other | `normal` |
 
-Every state change must append an immutable row to `moderation_audit_log` recording `report_id`, `actor_uid`, `action`, `previous_status`, `new_status`, optional `notes`, and server timestamp.
+Legacy aliases (`inappropriate` → `sexual_inappropriate`, `scam` → `scam_fraud`) remain accepted for backward compatibility with existing rows and cached clients.
 
-### Handling Abusive / Malicious Reports
-- Track per-`reporter_uid` submission volume using the `idx_moderation_reports_reporter` index.
-- Flag reporters submitting repeated `dismissed_abusive` reports for temporary report throttling or review rather than auto-penalizing reported accounts.
-- Never take automated punitive action solely from a single unverified user report.
+### Supported Targets & Entry Points
+- **User profile** (`user`) — profile overflow menu (`Report user`)
+- **Travel post** (`post`) — post overflow menu (`Report post`)
+- **Reel** (`reel`) — reel overflow menu (`Report reel`)
+- **Story** (`story`) — story reporting & enforcement target (`stories/{targetId}`, verified via `ownerUid`)
+- **Comment** (`comment`) — comment action row (`Report`)
+- **Private message** (`message`) — non-self message action (`Report message`), verified to confirm the reporter is an authorized chat participant (never auto-retrieved or auto-deleted by backend enforcement)
+
+### Submission Flow, Integrity & Access Control
+- **Primary path (`POST /api/reports`)**: requires a verified Firebase Bearer ID token (`requireVerifiedFirebaseAuth`). The server derives `reporterUid` solely from the verified token and rejects mismatched client-supplied `reporterUid` (`403`).
+- Target existence, type, and exact owner match (`authorUid`/`authorId`, `ownerUid`, `senderUid`) are verified fail-closed via caller-scoped Firestore REST (zero Admin IAM required; missing owner fields are rejected). Private `/users/{uid}` and message bodies are **never** copied or logged; only a minimal structured `evidenceRef` pointer (e.g., `chat:{chatId}/msg:{messageId}`) is recorded.
+- Server generates `reportId`, `caseRef` (`CASE-YYYYMMDD-XXXXXXXX`), `severity`, `createdAt`, `idempotencyKey`, and initial status `pending`.
+- Post-insert audit write failures log a structured `report_audit_append_failed` warning instead of returning a misleading `503` after a durable report insert.
+- **Direct Firestore `/reports/{reportId}`**: remains strictly **write-only** (`allow read, update, delete: if false`) with rules enforcing the 10 standardized categories (+ legacy aliases), `post`/`reel`/`story`/`comment`/`user`/`message`/`call` context types, `pending`/`open` initial status, constrained `evidenceRef`/`caseRef`/`severity`, no self-reporting, and no forged `reporterUid`.
+- **Moderation queue & ops endpoints**: ordinary users receive `403` on `GET /api/reports`, `/api/reports/:reportId`, and all `/api/admin/reports/*` routes. Server-side ops endpoints (`GET /api/admin/reports`, `POST /api/admin/reports/:reportId/decision`, `POST /api/admin/reports/reconcile`) require constant-time `READINESS_ADMIN_TOKEN`.
+- **Postgres schema (`20261221_moderation_reports_audit.sql` + `20261223_phase31_reporting_outbox.sql` + `20261223_phase32_admin_moderation.sql` + `20261224_phase33_enforcement_lifecycle.sql`)**: `moderation_reports`, `moderation_moderators`, `moderation_user_actions`, `moderation_audit_log`, and `moderation_report_outbox` have RLS enabled and zero `anon`/`authenticated` grants. `moderation_audit_log` enforces append-only immutability via trigger `trg_moderation_audit_immutable`.
+
+### Outbox Failure Handling & Reconciliation
+- When Postgres SQL is configured and reachable, `POST /api/reports` ingests idempotently on `idempotency_key` and appends an `'ingested'` audit record.
+- When Postgres SQL is unconfigured or temporarily unavailable (5xx/timeout/network failure), the report is **durably queued** in the retryable outbox (`.data/moderation-report-outbox.json`, `0600` permissions, exponential backoff) and returns `202 Accepted` (`queued_outbox`) — reports are never silently discarded.
+- Calling `POST /api/admin/reports/reconcile` (ops-token gated) drains due outbox records idempotently into Postgres once connectivity resumes.
+
+### Review Lifecycle & Retention
+`pending` (legacy: `open`) → `in_review` → (`actioned` | `dismissed` | `escalated`)
+
+Every state change appends an immutable row to `moderation_audit_log` recording `report_id`, `actor_uid`, `action`, `previous_status`, `new_status`, optional `notes`, and server timestamp. Recommended retention: resolved `dismissed`/`low`-severity reports retained for 12 months; `actioned`/`escalated`/`critical` safety audit records retained per legal obligation while purging unnecessary free-text explanations on schedule.
+
+### Abuse Prevention & Handling Abusive Reports
+- Per-user rate limits: `RATE_LIMIT_REPORTS_PER_HOUR` (default `10/hour`) and `RATE_LIMIT_REPORTS_PER_DAY` (default `30/day`).
+- Duplicate detection (same reporter + target + category within 24h) returns the existing `reportId`/`caseRef` idempotently.
+- Suspicious repeat-report detection flags `suspicious_flag: true` (`high_volume_reporter` at ≥ 5 reports/hour or `repeated_same_target` at ≥ 3 reports against the same user in 24h) and appends a `flagged_suspicious` audit entry.
+- **Never** auto-punish, suspend, or hide a user solely due to report volume or unverified reports.
 
 ### Serious User-Safety Incident Escalation
 1. **Severity `critical`** (threats of violence, self-harm, CSAM, doxxing, active extortion): triage immediately (< 1 hour), escalate to designated safety owner, preserve immutable evidence in `moderation_audit_log`, apply temporary account restriction if confirmed, and comply with mandatory legal reporting obligations.
-2. **Severity `high`** (targeted harassment, impersonation, active scams): review within 24 hours, notify affected user only without leaking reporter identity, and verify mutual blocks are active.
-3. **Severity `normal`/`low`** (spam, inappropriate content): review within 72 hours.
+2. **Severity `high`** (targeted harassment, hate/discrimination, sexual/inappropriate content, impersonation, scams, privacy violations): review within 24 hours, notify affected user only without leaking reporter identity, and verify mutual blocks are active.
+3. **Severity `normal`/`low`** (dangerous/misleading travel info, spam, other): review within 72 hours.
 
-> **Operational Gap**: No in-app or admin web moderation console UI exists yet. The Firestore `/reports` queue is write-only and the server-only Postgres schema (`moderation_reports`, `moderation_audit_log` with append-only trigger) is prepared for internal triage tooling prior to public launch.
+### Phase 3.2: Protected Admin Moderation Dashboard (`/admin/moderation`)
+- **Separate Auth Plane**: Human moderator access uses verified Firebase Bearer ID tokens resolved against `public.moderation_moderators` (or explicit bootstrap env allowlist `MODERATION_BOOTSTRAP_UIDS` / `MODERATION_BOOTSTRAP_EMAILS`, empty by default). Machine ops tokens (`READINESS_ADMIN_TOKEN`) are **not** accepted by `/api/admin/moderation/*` and are **never** exposed to browser code.
+- **Role Hierarchy**:
+  - `viewer`: read-only access to overview metrics, queue, case details, audit history, and moderator list (no evidence pointers, no mutations).
+  - `moderator`: `viewer` + `start_review`, self `assign`, `resolve`, `reject` (reason required), `escalate`, `warn_user`, and audited evidence-pointer access (`GET /reports/:reportId/evidence`, always writing an immutable `evidence_accessed` audit record).
+  - `senior_moderator`: `moderator` + assign others, `remove_content`, bounded `temp_restrict` (`1..720` hours; **no permanent bans**), and moderator role management (cannot self-promote or demote/revoke the last active `senior_moderator`).
+- **Optimistic Concurrency & Immutability**: Every report action validates `expectedVersion` and increments `version`, returning `409 CONFLICT` on concurrent modification. Audit history (`moderation_audit_log`) is strictly append-only (`PATCH`/`PUT`/`DELETE` return `403 AUDIT_IMMUTABLE` and Postgres trigger `trg_moderation_audit_immutable` blocks SQL mutation).
+- **Production Durability (Fail-Closed)**: In production (`NODE_ENV=production` or `REQUIRE_PRODUCTION_READINESS=true`), `POST /api/reports` **does not** fall back to local `.data/moderation-report-outbox.json`; if PostgreSQL is unconfigured or unavailable, it returns HTTP `503` with `Retry-After: 30` and `retryable: true`.
+
+### Phase 3.3: Content Enforcement Lifecycle & Hardening
+- **Pluggable Backend Enforcement (`server/contentEnforcement.ts`)**: `remove_content` uses a two-phase lifecycle persisted in `moderation_user_actions` (`requested` → `pending` | `executed` | `failed`) with SHA-256 idempotency keys (`idx_moderation_user_actions_idempotency`) and immutable audit events (`enforcement_requested`, `enforcement_pending_iam`, `enforcement_executed`, `enforcement_failed`).
+- **Supported Enforcement Targets**: Only canonical public/social paths are eligible: `post` & `reel` (`sharedFeed/{targetId}` with exact `itemType` + `authorUid`/`authorId` match), `comment` (`sharedFeed/{contextId}/comments/{targetId}` with `authorUid`/`authorId` match), and `story` (`stories/{targetId}` with `ownerUid` match). Private `message` bodies are strictly blocked (`400 PRIVATE_CONTENT_BLOCKED`); `user`/`call` return `400 INVALID_TARGET_TYPE`.
+- **Optimistic Delete Preconditions & Safe Defaults**: `FirestoreAdminRestContentRemovalExecutor` uses ADC/workload identity (or `FIRESTORE_ADMIN_ACCESS_TOKEN`, never static JSON keys), reads before delete to verify ownership, sends `currentDocument.updateTime` preconditions, treats `404` as idempotent `executed` (`alreadyRemoved: true`), maps `401`/`403` to `pending` (`IAM_PERMISSION_DENIED`), and maps `5xx`/timeouts to `failed`. It is strictly gated behind `ENABLE_FIRESTORE_CONTENT_ENFORCEMENT=true`; otherwise `UnconfiguredContentRemovalExecutor` truthfully records `pending` (`IAM_UNAVAILABLE`).
+- **Retry Endpoint**: `POST /api/admin/moderation/reports/:reportId/enforcement/retry` (`senior_moderator` only) idempotently retries `pending`/`failed` enforcement actions.
+- **Query Injection & Revocation Hardening**: PostgREST search filters strip all characters outside `[a-zA-Z0-9_\-@. ]` (max 80 chars) to neutralize `or=(...)` operator injection. Database revocation in `moderation_moderators` immediately overrides `MODERATION_BOOTSTRAP_UIDS`/`MODERATION_BOOTSTRAP_EMAILS` with zero stale cache.
+
+### Phase 3.4: Dependency Security, Fail-Closed Redis & Readiness Hardening
+- **Dependency Remediation**: Upgraded `vite` (`8.3.4` → `8.4.6`) and added semver-compatible `overrides` in `package.json` (`body-parser@^1.20.9`, `dompurify@^3.5.2`, `es-toolkit@^1.53.1`, `ws@8.23.2`), eliminating the nested `ws@8.22.0` under `@google/genai` and achieving zero findings in `bun audit --json`.
+- **Distributed Rate Limiting (`server/rateLimit.ts`)**: `RedisRestRateLimitStore` rejects command-level Redis `error` entries and invalid non-positive `INCR` counts instead of allowing unlimited bypasses. In production (`NODE_ENV=production` or `REQUIRE_PRODUCTION_READINESS=true`), Redis outages fail closed (`503 RATE_LIMIT_UNAVAILABLE`, `Retry-After: 15`) on critical auth, live, AI, reporting (`reports_user_*`), and admin moderation (`admin_mod_user`) routes rather than silently falling back to per-instance memory limits.
+- **Readiness Transparency (`server/readiness.ts`)**: Added `checks.contentEnforcement` reporting whether `ENABLE_FIRESTORE_CONTENT_ENFORCEMENT` is disabled (`warning`/`unconfigured`), enabled without verifiable ADC/token (`error` on `?probe=true` in production), or reachable.
+- **Frozen-Lockfile CI (`.github/workflows/security-verification.yml`)**: Updated CI to install Bun and run `bun install --frozen-lockfile` + `bun audit --audit-level=high` (falling back to `npm ci` + `npm audit` if `package-lock.json` is added), alongside Node 22, Java 21, Firestore Emulator, backend security suite, TypeScript lint, and production build.
+
+> **Current Operational Limitations**:
+> - Live PostgreSQL/Supabase credentials (`CREDENTIALS_STORE_URL` / `CREDENTIALS_SERVICE_KEY`) and distributed Redis REST credentials (`RATE_LIMIT_REDIS_URL` / `RATE_LIMIT_REDIS_TOKEN`) are not configured in this container. When unconfigured, `/admin/moderation` explicitly reports the missing database connection with zero fabricated metrics and production readiness fails closed.
+> - Production launch requires applying `supabase/migrations/20261221_username_credentials.sql`, `20261221_moderation_reports_audit.sql`, `20261223_phase31_reporting_outbox.sql`, `20261223_phase32_admin_moderation.sql`, and `20261224_phase33_enforcement_lifecycle.sql`, then bootstrapping the first senior moderator via `MODERATION_BOOTSTRAP_UIDS` or `MODERATION_BOOTSTRAP_EMAILS`.
+> - Direct Firestore content deletion requires privileged IAM/ADC on a billed project plus `ENABLE_FIRESTORE_CONTENT_ENFORCEMENT=true`. Without it, `remove_content` truthfully persists `enforcement_status: 'pending'` (`IAM_UNAVAILABLE`). Private message evidence returns only the minimal structured pointer with `messageBodyAvailable: false`.
+> - Automatic ingestion of *direct client-side Firestore `/reports` writes* (bypassing `POST /api/reports`) requires a Firebase Cloud Function / Admin SDK trigger on a billed project.
+> - Server-side Firebase token revocation (`checkRevoked`) remains unavailable on Starter Tier IAM.
 
 ---
 

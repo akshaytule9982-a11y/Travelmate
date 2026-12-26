@@ -992,14 +992,63 @@ describe('TravelMate Firestore Security Rules (Emulator Suite)', () => {
     await assertSucceeds(setDoc(doc(aliceDb, 'stories', 'story_alice'), storyPayload('alice')))
   })
 
-  it('16. report submission allowed for valid report; self-report and spoofed reporter denied', async () => {
+  it('16. report submission allowed for valid Phase 3.1 reports; self-report, spoofed reporter, invalid category, oversized payload, and unauth denied', async () => {
     await seedUser('alice')
     await seedUser('bob')
     const aliceDb = userCtx(testEnv, 'alice').firestore()
+    const anonDb = testEnv.unauthenticatedContext().firestore()
 
+    // Valid Phase 3.1 report with pending status, comment target, and structured metadata
     await assertSucceeds(
-      setDoc(doc(aliceDb, 'reports', 'rpt_valid_1'), {
-        id: 'rpt_valid_1',
+      setDoc(doc(aliceDb, 'reports', 'rpt_valid_comment'), {
+        id: 'rpt_valid_comment',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        targetId: 'cmt_99',
+        reason: 'dangerous_travel_info',
+        details: 'Unsafe route guidance',
+        contextType: 'comment',
+        contextId: 'post_12',
+        evidenceRef: 'post:post_12/comment:cmt_99',
+        severity: 'normal',
+        caseRef: 'CASE-20261223-ABCDEF12',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })
+    )
+
+    // All 10 standardized categories permitted
+    const categories = [
+      'harassment',
+      'hate_discrimination',
+      'sexual_inappropriate',
+      'scam_fraud',
+      'spam',
+      'impersonation',
+      'dangerous_travel_info',
+      'threats_violence',
+      'privacy_violation',
+      'other',
+    ]
+    for (const [idx, reason] of categories.entries()) {
+      await assertSucceeds(
+        setDoc(doc(aliceDb, 'reports', `rpt_cat_${idx}`), {
+          id: `rpt_cat_${idx}`,
+          reporterUid: 'alice',
+          targetUid: 'bob',
+          reason,
+          contextType: 'post',
+          contextId: `post_${idx}`,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        })
+      )
+    }
+
+    // Legacy 'open' status still tolerated for backward compatibility during rollout
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'reports', 'rpt_legacy_open'), {
+        id: 'rpt_legacy_open',
         reporterUid: 'alice',
         targetUid: 'bob',
         reason: 'harassment',
@@ -1010,6 +1059,20 @@ describe('TravelMate Firestore Security Rules (Emulator Suite)', () => {
         createdAt: serverTimestamp(),
       })
     )
+
+    // Unauthenticated denied
+    await assertFails(
+      setDoc(doc(anonDb, 'reports', 'rpt_unauth'), {
+        id: 'rpt_unauth',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        reason: 'spam',
+        contextType: 'user',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })
+    )
+    // Self-report denied
     await assertFails(
       setDoc(doc(aliceDb, 'reports', 'rpt_self'), {
         id: 'rpt_self',
@@ -1017,10 +1080,11 @@ describe('TravelMate Firestore Security Rules (Emulator Suite)', () => {
         targetUid: 'alice',
         reason: 'spam',
         contextType: 'user',
-        status: 'open',
+        status: 'pending',
         createdAt: serverTimestamp(),
       })
     )
+    // Forged reporterUid denied
     await assertFails(
       setDoc(doc(aliceDb, 'reports', 'rpt_spoof'), {
         id: 'rpt_spoof',
@@ -1028,7 +1092,57 @@ describe('TravelMate Firestore Security Rules (Emulator Suite)', () => {
         targetUid: 'alice',
         reason: 'spam',
         contextType: 'user',
-        status: 'open',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })
+    )
+    // Invalid category denied
+    await assertFails(
+      setDoc(doc(aliceDb, 'reports', 'rpt_bad_cat'), {
+        id: 'rpt_bad_cat',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        reason: 'made_up_reason',
+        contextType: 'user',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })
+    )
+    // Oversized details denied (> 1000 chars)
+    await assertFails(
+      setDoc(doc(aliceDb, 'reports', 'rpt_oversize'), {
+        id: 'rpt_oversize',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        reason: 'other',
+        details: 'x'.repeat(1001),
+        contextType: 'user',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })
+    )
+    // Freeform whitespace/private content in evidenceRef denied
+    await assertFails(
+      setDoc(doc(aliceDb, 'reports', 'rpt_bad_evidence'), {
+        id: 'rpt_bad_evidence',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        reason: 'harassment',
+        contextType: 'message',
+        evidenceRef: 'private message body leaked here',
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      })
+    )
+    // Attempting to submit with escalated/actioned status denied
+    await assertFails(
+      setDoc(doc(aliceDb, 'reports', 'rpt_bad_status'), {
+        id: 'rpt_bad_status',
+        reporterUid: 'alice',
+        targetUid: 'bob',
+        reason: 'spam',
+        contextType: 'user',
+        status: 'actioned',
         createdAt: serverTimestamp(),
       })
     )
@@ -1043,9 +1157,9 @@ describe('TravelMate Firestore Security Rules (Emulator Suite)', () => {
         id: 'rpt_1',
         reporterUid: 'alice',
         targetUid: 'bob',
-        reason: 'scam',
+        reason: 'scam_fraud',
         contextType: 'user',
-        status: 'open',
+        status: 'pending',
         createdAt: Timestamp.fromDate(new Date('2026-12-01T00:00:00Z')),
       })
     })

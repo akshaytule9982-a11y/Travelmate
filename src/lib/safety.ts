@@ -11,15 +11,23 @@ import { BLUEPRINT_LIMITS, auth, db } from './firebase'
 import { sanitizeFirestoreDocId } from './tripBuddies'
 import { isFirebaseAccountEligibleForFirestore, sanitizeUsername } from './userSync'
 
-export type ReportReason =
-  | 'spam'
-  | 'harassment'
-  | 'inappropriate'
-  | 'impersonation'
-  | 'scam'
-  | 'other'
+import {
+  MAX_REPORT_DETAILS_LENGTH,
+  REPORT_CATEGORY_LIST,
+  normalizeReportReason,
+  sanitizeReportDetails,
+  type ReportContextType,
+  type ReportReason,
+  type ReportSeverity,
+} from './safetyConstants'
 
-export type ReportContextType = 'user' | 'message' | 'call' | 'post' | 'reel'
+export {
+  MAX_REPORT_DETAILS_LENGTH,
+  REPORT_CATEGORY_LIST,
+  type ReportContextType,
+  type ReportReason,
+  type ReportSeverity,
+}
 
 export interface BlockedUserEntry {
   ownerUid: string
@@ -32,10 +40,24 @@ export interface BlockedUserEntry {
 
 export interface SubmitReportInput {
   targetUid: string
-  reason: ReportReason
+  targetId?: string
+  parentContextId?: string
+  reason: ReportReason | 'inappropriate' | 'scam'
   details?: string
   contextType: ReportContextType
   contextId?: string
+}
+
+export interface SubmitReportResult {
+  ok: boolean
+  reportId?: string
+  caseRef?: string
+  status?: string
+  severity?: ReportSeverity
+  duplicate?: boolean
+  queued?: boolean
+  ingestionStatus?: 'ingested' | 'queued_outbox'
+  error?: string
 }
 
 function stableShortHash(str: string): string {
@@ -284,7 +306,7 @@ export async function isBlockedBetweenUsers(peerUid: string): Promise<boolean> {
 
 export async function submitUserReport(
   input: SubmitReportInput
-): Promise<{ ok: boolean; reportId?: string; error?: string }> {
+): Promise<SubmitReportResult> {
   const fbUser = auth.currentUser
   if (!fbUser || !isFirebaseAccountEligibleForFirestore(fbUser)) {
     return { ok: false, error: 'Please sign in to submit a report.' }
@@ -295,30 +317,70 @@ export async function submitUserReport(
     return { ok: false, error: 'Invalid report target.' }
   }
 
-  const reportId = sanitizeFirestoreDocId(
-    `rpt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    `rpt_${Date.now()}`
-  )
-  const payload: Record<string, unknown> = {
-    id: reportId,
-    reporterUid,
-    targetUid,
-    reason: input.reason,
-    contextType: input.contextType,
-    status: 'open',
-    createdAt: serverTimestamp(),
+  const normalizedReason = normalizeReportReason(input.reason)
+  if (!normalizedReason) {
+    return { ok: false, error: 'Please select a valid report category.' }
   }
-  if (input.details && input.details.trim()) {
-    payload.details = input.details.trim().slice(0, 1000)
+
+  const targetId = String(
+    input.targetId || (input.contextType === 'user' ? targetUid : input.contextId || '')
+  ).trim()
+  if (!targetId || !BLUEPRINT_LIMITS.idPattern.test(targetId)) {
+    return { ok: false, error: 'Invalid report target identifier.' }
   }
-  if (input.contextId && BLUEPRINT_LIMITS.idPattern.test(input.contextId)) {
-    payload.contextId = input.contextId
+
+  const parentContextId = String(input.parentContextId || '').trim()
+  const details = sanitizeReportDetails(input.details)
+
+  let idToken = ''
+  try {
+    idToken = await fbUser.getIdToken()
+  } catch {
+    return { ok: false, error: 'Unable to verify your session. Please sign in again.' }
   }
 
   try {
-    await setDoc(doc(db, 'reports', reportId), payload)
-    return { ok: true, reportId }
-  } catch (err: any) {
-    return { ok: false, error: err?.message || 'Unable to submit report right now.' }
+    const res = await fetch('/api/reports', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        targetType: input.contextType,
+        targetId,
+        targetUid,
+        ...(parentContextId ? { parentContextId } : {}),
+        reason: normalizedReason,
+        ...(details ? { details } : {}),
+      }),
+    })
+
+    const data = (await res.json().catch(() => null)) as Record<string, any> | null
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: String(data?.error || 'Unable to submit report right now. Please try again.'),
+      }
+    }
+
+    return {
+      ok: true,
+      reportId: typeof data?.reportId === 'string' ? data.reportId : undefined,
+      caseRef: typeof data?.caseRef === 'string' ? data.caseRef : undefined,
+      status: typeof data?.status === 'string' ? data.status : 'pending',
+      severity: typeof data?.severity === 'string' ? (data.severity as ReportSeverity) : undefined,
+      duplicate: Boolean(data?.duplicate),
+      queued: Boolean(data?.queued),
+      ingestionStatus:
+        data?.ingestionStatus === 'ingested' || data?.ingestionStatus === 'queued_outbox'
+          ? data.ingestionStatus
+          : undefined,
+    }
+  } catch {
+    return {
+      ok: false,
+      error: 'Unable to reach TravelMate safety services right now. Please try again.',
+    }
   }
 }

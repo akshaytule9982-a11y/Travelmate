@@ -31,6 +31,7 @@ import Splash3 from './screens/Splash3'
 import Splash4 from './screens/Splash4'
 import WelcomeAuth from './screens/WelcomeAuth'
 import Login from './screens/Login'
+import AdminModerationDashboard from './screens/AdminModerationDashboard'
 import { initTheme } from './lib/theme'
 import { AuthProvider } from './contexts/AuthContext'
 import { VideoCallProvider } from './contexts/VideoCallContext'
@@ -74,6 +75,7 @@ function AppContent() {
         <Route path="/onboarding/4" element={<Splash4 />} />
         <Route path="/welcome" element={<WelcomeAuth />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/admin/moderation" element={<AdminModerationDashboard />} />
         <Route path="*" element={<Splash1 />} />
       </Routes>
     )
@@ -92,6 +94,7 @@ function AppContent() {
     loc.pathname.startsWith('/notifications') ||
     loc.pathname.startsWith('/search') ||
     loc.pathname.startsWith('/profile/connections') ||
+    loc.pathname.startsWith('/admin') ||
     /^\/user\/[^/]+\/connections/.test(loc.pathname)
 
   const getActiveTab = () => {
@@ -161,6 +164,7 @@ function AppContent() {
           <Route path="/onboarding/4" element={<Splash4 />} />
           <Route path="/welcome" element={<WelcomeAuth />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/admin/moderation" element={<AdminModerationDashboard />} />
           <Route path="*" element={<Trips />} />
         </Routes>
       </div>

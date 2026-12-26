@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChevronRight,
   Film,
+  Flag,
   MessageCircle,
   Phone,
   Search,
@@ -14,6 +15,7 @@ import {
   Video,
   X,
 } from 'lucide-react'
+import { ReportModal, type ReportTargetDescriptor } from '../components/ReportModal'
 import { useVideoCall } from '../contexts/VideoCallContext'
 import { useAuth } from '../hooks/useAuth'
 import { formatInstagramShortTime } from '../lib/createStore'
@@ -149,6 +151,13 @@ export default function MessagesPage() {
   const [modalSearch, setModalSearch] = useState('')
   const [modalResults, setModalResults] = useState<ChatPeer[]>([])
   const [modalLoading, setModalLoading] = useState(false)
+  const [reportTarget, setReportTarget] = useState<ReportTargetDescriptor | null>(null)
+  const [toastMsg, setToastMsg] = useState<string | null>(null)
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg)
+    window.setTimeout(() => setToastMsg((curr) => (curr === msg ? null : curr)), 2400)
+  }, [])
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const lastTypingSentAtRef = useRef<number>(0)
@@ -746,7 +755,7 @@ export default function MessagesPage() {
                       return (
                         <div
                           key={msg.id}
-                          className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
+                          className={`group flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
                         >
                           {!isMine && (
                             <PeerAvatar
@@ -803,6 +812,25 @@ export default function MessagesPage() {
                               </span>
                             </div>
                           </button>
+                          {!isMine && activeChatId && !isSeedTravelerUid(activePeer.uid) && (
+                            <button
+                              type="button"
+                              aria-label="Report message"
+                              title="Report message"
+                              onClick={() =>
+                                setReportTarget({
+                                  targetType: 'message',
+                                  targetId: msg.id,
+                                  targetUid: msg.senderUid || activePeer.uid,
+                                  parentContextId: activeChatId,
+                                  displayLabel: `Message from @${activePeer.username}`,
+                                })
+                              }
+                              className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-[#0072FF] hover:bg-slate-100 dark:hover:bg-slate-800 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <Flag className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       )
                     }
@@ -810,7 +838,7 @@ export default function MessagesPage() {
                     return (
                       <div
                         key={msg.id}
-                        className={`flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
+                        className={`group flex items-end gap-2 ${isMine ? 'justify-end' : 'justify-start'}`}
                       >
                         {!isMine && (
                           <PeerAvatar
@@ -835,6 +863,25 @@ export default function MessagesPage() {
                             {formatMessageClock(msg.createdAtIso)}
                           </div>
                         </div>
+                        {!isMine && activeChatId && !isSeedTravelerUid(activePeer.uid) && (
+                          <button
+                            type="button"
+                            aria-label="Report message"
+                            title="Report message"
+                            onClick={() =>
+                              setReportTarget({
+                                targetType: 'message',
+                                targetId: msg.id,
+                                targetUid: msg.senderUid || activePeer.uid,
+                                parentContextId: activeChatId,
+                                displayLabel: `Message from @${activePeer.username}`,
+                              })
+                            }
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-[#0072FF] hover:bg-slate-100 dark:hover:bg-slate-800 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer shrink-0"
+                          >
+                            <Flag className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     )
                   })
@@ -1005,6 +1052,21 @@ export default function MessagesPage() {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      <ReportModal
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(res) => {
+          showToast(res.duplicate ? 'Report already submitted' : 'Report submitted confidentially')
+        }}
+      />
+
+      {toastMsg && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold shadow-xl">
+          {toastMsg}
         </div>
       )}
     </div>

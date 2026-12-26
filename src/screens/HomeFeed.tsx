@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Film,
+  Flag,
   Globe,
   Heart,
   Lock,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react'
 import InstagramMediaCarousel, { CarouselDots } from '../components/InstagramMediaCarousel'
 import PostCommentsSheet from '../components/PostCommentsSheet'
+import { ReportModal, type ReportTargetDescriptor } from '../components/ReportModal'
 import { OFFICIAL_MARK_URL } from '../components/TravelMateLogo'
 import { useVideoCall } from '../contexts/VideoCallContext'
 import { findTripRegistryMeta } from '../data/tripRegistry'
@@ -233,6 +235,7 @@ export default function HomeFeed() {
   )
 
   const [, setLocalInteractionTick] = useState(0)
+  const [reportTarget, setReportTarget] = useState<ReportTargetDescriptor | null>(null)
 
   const storyTrayRef = useRef<HTMLDivElement | null>(null)
   const lightboxTrackRef = useRef<HTMLDivElement | null>(null)
@@ -1779,6 +1782,24 @@ export default function HomeFeed() {
                                 )}
                               </button>
                             )}
+                            {!isOwner && item.authorId && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPostMenuId(null)
+                                  setReportTarget({
+                                    targetType: item.itemType === 'reel' ? 'reel' : 'post',
+                                    targetId: item.id,
+                                    targetUid: item.authorId,
+                                    displayLabel: item.title || `${item.authorHandle || item.authorName}'s ${item.itemType === 'reel' ? 'reel' : 'post'}`,
+                                  })
+                                }}
+                                className="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2 cursor-pointer"
+                              >
+                                <Flag className="w-3.5 h-3.5" />
+                                <span>{item.itemType === 'reel' ? 'Report reel' : 'Report post'}</span>
+                              </button>
+                            )}
                             {item.isUserCreated &&
                               (item.source === 'local-post' || item.source === 'local-reel') && (
                                 <button
@@ -2890,9 +2911,28 @@ export default function HomeFeed() {
           onDeleteComment={(commentId) =>
             handleDeleteComment(activeCommentsItem, commentId)
           }
+          onReportComment={(comment) => {
+            if (!comment.authorUid) return
+            setReportTarget({
+              targetType: 'comment',
+              targetId: comment.id,
+              targetUid: comment.authorUid,
+              parentContextId: activeCommentsItem.id,
+              displayLabel: `Comment by ${comment.authorHandle || comment.authorName}`,
+            })
+          }}
           onToggleAllowComments={() => handleToggleAllowComments(activeCommentsItem)}
         />
       )}
+
+      <ReportModal
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onClose={() => setReportTarget(null)}
+        onSubmitted={(res) => {
+          showToast(res.duplicate ? 'Report already submitted' : 'Report submitted confidentially')
+        }}
+      />
     </div>
   )
 }
