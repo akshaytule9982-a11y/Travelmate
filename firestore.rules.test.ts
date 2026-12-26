@@ -970,26 +970,82 @@ describe('TravelMate Firestore Security Rules (Emulator Suite)', () => {
     await assertSucceeds(unlikeBatch.commit())
   })
 
-  it('15. story creation by nonexistent users denied (existing user allowed)', async () => {
+  it('15. story creation by nonexistent users denied (existing user allowed, image/video duration rules enforced)', async () => {
     await seedUser('alice')
     const ghostDb = userCtx(testEnv, 'ghost_no_doc').firestore()
     const aliceDb = userCtx(testEnv, 'alice').firestore()
 
-    const storyPayload = (uid: string) => ({
-      id: `story_${uid}`,
+    const storyPayload = (
+      uid: string,
+      opts?: { id?: string; mediaType?: 'image' | 'video'; durationMs?: unknown }
+    ) => ({
+      id: opts?.id ?? `story_${uid}`,
       ownerUid: uid,
       ownerName: `User ${uid}`,
       ownerUsername: `${uid}_handle`,
       audience: 'Public',
       allowedFriendUids: [],
-      mediaType: 'image',
-      durationMs: 5000,
+      mediaType: opts?.mediaType ?? 'image',
+      durationMs: opts?.durationMs ?? (opts?.mediaType === 'video' ? 30000 : 20000),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     })
 
-    await assertFails(setDoc(doc(ghostDb, 'stories', 'story_ghost_no_doc'), storyPayload('ghost_no_doc')))
-    await assertSucceeds(setDoc(doc(aliceDb, 'stories', 'story_alice'), storyPayload('alice')))
+    // Nonexistent user profile denied even with valid image duration (20000ms)
+    await assertFails(
+      setDoc(
+        doc(ghostDb, 'stories', 'story_ghost_no_doc'),
+        storyPayload('ghost_no_doc', { mediaType: 'image', durationMs: 20000 })
+      )
+    )
+
+    // Existing user allowed with valid image durations (PHOTO_STORY_DURATION_MS=20000 .. max=300000)
+    await assertSucceeds(
+      setDoc(
+        doc(aliceDb, 'stories', 'story_alice'),
+        storyPayload('alice', { id: 'story_alice', mediaType: 'image', durationMs: 20000 })
+      )
+    )
+    await assertSucceeds(
+      setDoc(
+        doc(aliceDb, 'stories', 'story_img_max'),
+        storyPayload('alice', { id: 'story_img_max', mediaType: 'image', durationMs: 300000 })
+      )
+    )
+
+    // Existing user allowed with valid video durations (VIDEO_STORY_DURATION_MS=30000 .. max=300000)
+    await assertSucceeds(
+      setDoc(
+        doc(aliceDb, 'stories', 'story_vid_default'),
+        storyPayload('alice', { id: 'story_vid_default', mediaType: 'video', durationMs: 30000 })
+      )
+    )
+    await assertSucceeds(
+      setDoc(
+        doc(aliceDb, 'stories', 'story_vid_max'),
+        storyPayload('alice', { id: 'story_vid_max', mediaType: 'video', durationMs: 300000 })
+      )
+    )
+
+    // Invalid image durations denied (<20000, >300000, non-number)
+    for (const [idx, badDuration] of [5000, 19999, 300001, '20000'].entries()) {
+      await assertFails(
+        setDoc(
+          doc(aliceDb, 'stories', `story_img_bad_${idx}`),
+          storyPayload('alice', { id: `story_img_bad_${idx}`, mediaType: 'image', durationMs: badDuration })
+        )
+      )
+    }
+
+    // Invalid video durations denied (<20000, >300000)
+    for (const [idx, badDuration] of [19999, 300001].entries()) {
+      await assertFails(
+        setDoc(
+          doc(aliceDb, 'stories', `story_vid_bad_${idx}`),
+          storyPayload('alice', { id: `story_vid_bad_${idx}`, mediaType: 'video', durationMs: badDuration })
+        )
+      )
+    }
   })
 
   it('16. report submission allowed for valid Phase 3.1 reports; self-report, spoofed reporter, invalid category, oversized payload, and unauth denied', async () => {
