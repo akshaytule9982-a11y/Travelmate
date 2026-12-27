@@ -3867,4 +3867,22 @@ describe('TravelMate Phase 2 Security Suite', () => {
     assert.equal(/\b(delete\s+from|truncate|update\s+public\.)\b/i.test(migSql), false)
     assert.equal(/alter\s+table\s+public\.moderation_user_actions/i.test(migSql), false)
   })
+
+  it('36. Phase 3.5.4: verifies frontend Supabase client uses VITE_SUPABASE_URL/VITE_SUPABASE_PUBLISHABLE_KEY without placeholders or secret keys', () => {
+    const supaClient = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/supabase.ts'), 'utf8')
+    assert.ok(supaClient.includes('VITE_SUPABASE_URL'))
+    assert.ok(supaClient.includes('VITE_SUPABASE_PUBLISHABLE_KEY'))
+    assert.equal(supaClient.includes('placeholder.supabase.co'), false)
+    assert.equal(supaClient.includes('VITE_SUPABASE_ANON_KEY'), false)
+    assert.equal(supaClient.includes('SUPABASE_SERVICE_ROLE_KEY'), false)
+    assert.equal(supaClient.includes('CREDENTIALS_SERVICE_KEY'), false)
+    assert.ok(supaClient.includes('sb_secret_'))
+
+    const mateChat = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MateAIChat.tsx'), 'utf8')
+    assert.ok(mateChat.includes('VITE_SUPABASE_PUBLISHABLE_KEY'))
+    assert.equal(mateChat.includes('VITE_SUPABASE_ANON_KEY'), false)
+
+    const configToml = fs.readFileSync(path.resolve(process.cwd(), 'supabase/config.toml'), 'utf8')
+    assert.ok(configToml.includes('project_id = "krfutpzlxytzizyhumik"'))
+  })
 })

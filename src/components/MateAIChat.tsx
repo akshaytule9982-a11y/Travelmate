@@ -63,15 +63,21 @@ export default function MateAIChat() {
     try {
       const currentUid = auth.currentUser?.uid;
 
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-      const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+      const supabaseUrl = String(import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+      const supabasePublishableKey = String(
+        import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || ''
+      ).trim();
+
+      if (!supabaseUrl || !supabaseUrl.startsWith('https://') || !supabasePublishableKey) {
+        throw new Error('Supabase Edge Functions are not configured.');
+      }
 
       let endpoint = `${supabaseUrl}/functions/v1/travelai`;
       let res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${supabaseAnonKey}`,
+          Authorization: `Bearer ${supabasePublishableKey}`,
         },
         body: JSON.stringify({
           message: userMsg,
@@ -87,7 +93,7 @@ export default function MateAIChat() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${supabaseAnonKey}`,
+            Authorization: `Bearer ${supabasePublishableKey}`,
           },
           body: JSON.stringify({ message: userMsg, user_id: currentUid }),
         });

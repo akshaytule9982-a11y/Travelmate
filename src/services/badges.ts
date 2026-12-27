@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase'
+import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import { inferCountryFromTrip } from '../lib/countries'
 import { getAccurateTripDistanceKm } from '../lib/geoDistance'
 import {
@@ -167,11 +167,6 @@ const TEMPLE_KEYWORDS = [
   'dwarka', 'mahakal', 'ujjain',
 ]
 
-function isSupabaseConfigured(): boolean {
-  const url = import.meta.env.VITE_SUPABASE_URL || ''
-  return Boolean(url && !url.includes('placeholder.supabase.co'))
-}
-
 function parseTripDistanceKm(trip: any): number {
   return getAccurateTripDistanceKm(trip)
 }
@@ -290,7 +285,7 @@ export async function evaluateAndSyncBadges(userId?: string): Promise<{
   const earnedAtByCode: Record<string, string> = { ...loadLocalEarnedMap(userId) }
   const isRealUuid = Boolean(userId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId))
 
-  if (isSupabaseConfigured()) {
+  if (supabase && isSupabaseConfigured()) {
     try {
       const { data: remoteBadges } = await supabase
         .from('badges')
@@ -356,7 +351,7 @@ export async function evaluateAndSyncBadges(userId?: string): Promise<{
 
   saveLocalEarnedMap(earnedAtByCode, userId)
 
-  if (toUpsertRemote.length > 0 && isSupabaseConfigured()) {
+  if (toUpsertRemote.length > 0 && supabase && isSupabaseConfigured()) {
     try {
       await supabase
         .from('user_badges')

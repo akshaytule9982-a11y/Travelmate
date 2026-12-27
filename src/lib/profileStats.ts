@@ -1,5 +1,5 @@
 import { deleteDoc, doc } from 'firebase/firestore'
-import { supabase } from './supabase'
+import { supabase, isSupabaseConfigured } from './supabase'
 import { BadgeRecord, SEED_BADGES } from '../services/badges'
 import { inferCountryFromTrip } from './countries'
 import { resolveTripCoverImage } from './destinationCovers'
@@ -62,11 +62,6 @@ function loadDeletedTripKeys(userId: string): Set<string> {
 
 const MOUNTAIN_RE = /mountain|himalaya|alps|alpine|trek|pass|peak|hill|kedarnath|ladakh|leh|manali|shimla|spiti|kasol|zermatt|matterhorn|swiss|munnar|ooty|mussoorie|nainital|kashmir|gangtok|darjeeling|tawang|fuji/i
 const TEMPLE_RE = /temple|shrine|mandir|yatra|dham|kedarnath|badrinath|varanasi|tirupati|meiji|senso-?ji|kinkaku|fushimi|torii|golden temple|jakhoo|spiritual|somnath|rameshwaram|dwarka|mahakal|ujjain/i
-
-function isSupabaseConfigured(): boolean {
-  const url = import.meta.env.VITE_SUPABASE_URL || ''
-  return Boolean(url && !url.includes('placeholder.supabase.co'))
-}
 
 function isUuid(val?: string): boolean {
   return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val))
@@ -214,7 +209,7 @@ export async function deleteUserTrip(userId: string, trip: any): Promise<void> {
     } catch {}
   }
 
-  if (isSupabaseConfigured() && isUuid(userId) && rawId && isUuid(rawId)) {
+  if (supabase && isSupabaseConfigured() && isUuid(userId) && rawId && isUuid(rawId)) {
     try {
       await supabase.from('trips').delete().eq('id', rawId).eq('user_id', userId)
     } catch {}
@@ -228,7 +223,7 @@ export async function deleteUserTrip(userId: string, trip: any): Promise<void> {
 export async function getProfileStats(userId: string): Promise<ProfileStats> {
   const deletedKeys = loadDeletedTripKeys(userId)
   let remoteTrips: any[] = []
-  if (isSupabaseConfigured() && isUuid(userId)) {
+  if (supabase && isSupabaseConfigured() && isUuid(userId)) {
     try {
       const { data: trips } = await supabase.from('trips').select('*').eq('user_id', userId)
       if (Array.isArray(trips)) {
@@ -329,7 +324,7 @@ export async function checkAndUnlockBadges(userId: string, stats: ProfileStats):
     }
   })()
 
-  if (isSupabaseConfigured()) {
+  if (supabase && isSupabaseConfigured()) {
     try {
       const { data: remoteBadges } = await supabase.from('badges').select('*')
       if (Array.isArray(remoteBadges) && remoteBadges.length > 0) {
@@ -357,7 +352,7 @@ export async function checkAndUnlockBadges(userId: string, stats: ProfileStats):
     const nowIso = new Date().toISOString()
     for (const b of toUnlock) {
       earnedCodesLocal[b.code] = nowIso
-      if (isSupabaseConfigured() && isUuid(userId) && !b.id.startsWith('seed-')) {
+      if (supabase && isSupabaseConfigured() && isUuid(userId) && !b.id.startsWith('seed-')) {
         try {
           await supabase.from('user_badges').insert({ user_id: userId, badge_id: b.id })
         } catch {}

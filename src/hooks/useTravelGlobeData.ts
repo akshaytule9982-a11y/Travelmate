@@ -7,7 +7,7 @@ export function useTravelGlobeData(userId: string) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!userId) {
+    if (!userId || !supabase) {
       setLoading(false);
       return;
     }

@@ -235,8 +235,8 @@ export default function TripDetail() {
           return
         }
       }
-      // 2. Fallback to Supabase if UUID
-      if (isUuid(decodedId)) {
+      // 2. Fallback to Supabase if configured and UUID
+      if (supabase && isUuid(decodedId)) {
         try {
           const { data } = await supabase
             .from('trips')
