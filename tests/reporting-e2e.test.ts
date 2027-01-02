@@ -941,13 +941,49 @@ describe('TravelMate Isolated Authenticated Reporting E2E (Phase 3.5.15)', () =>
     assert.equal(q2Body.reportId, q1Body.reportId)
     assert.equal(q2Body.ingestionStatus, 'queued_outbox')
 
-    const summary = await reconcileReportOutbox({ store, outbox: devOutbox, limit: 10 })
+    // Immediate reconciliation must respect the 30-second retry backoff window
+    const beforeBackoff = await reconcileReportOutbox({ store, outbox: devOutbox, limit: 10 })
+    assert.equal(beforeBackoff.processed, 0)
+    assert.equal(beforeBackoff.ingested, 0)
+    assert.equal(beforeBackoff.duplicates, 0)
+    assert.equal(beforeBackoff.failed, 0)
+    assert.equal(beforeBackoff.remaining, 1)
+
+    // Advance past OUTBOX_BASE_BACKOFF_MS (30s) to reconcile the queued entry
+    const summary = await reconcileReportOutbox({
+      store,
+      outbox: devOutbox,
+      limit: 10,
+      nowMs: Date.now() + 60_000,
+    })
+    assert.equal(summary.processed, 1)
     assert.equal(summary.ingested, 1)
+    assert.equal(summary.duplicates, 0)
     assert.equal(summary.failed, 0)
     assert.equal(summary.remaining, 0)
 
+    // Confirm exactly one persisted report (no duplicate report created)
+    const reportRowsRes = await fetch(
+      `${proxy.proxyBaseUrl}/rest/v1/moderation_reports?report_id=eq.${encodeURIComponent(q1Body.reportId)}`,
+      { headers: pgHeaders(SERVICE_ROLE_JWT) }
+    )
+    assert.equal(reportRowsRes.status, 200)
+    const reportRows = (await reportRowsRes.json()) as any[]
+    assert.equal(reportRows.length, 1)
+
+    const byReporterRes = await fetch(
+      `${proxy.proxyBaseUrl}/rest/v1/moderation_reports?reporter_uid=eq.${encodeURIComponent(outboxReporter.uid)}`,
+      { headers: pgHeaders(SERVICE_ROLE_JWT) }
+    )
+    assert.equal(byReporterRes.status, 200)
+    const byReporterRows = (await byReporterRes.json()) as any[]
+    assert.equal(byReporterRows.length, 1)
+    assert.equal(byReporterRows[0].report_id, q1Body.reportId)
+
+    // Confirm exactly one 'ingested' audit row attributed to system:outbox_reconciler
     const auditAfter = await store.listAuditForReport(q1Body.reportId)
     assert.equal(auditAfter.length, 1)
+    assert.equal(auditAfter[0].action, 'ingested')
     assert.equal(auditAfter[0].actorUid, 'system:outbox_reconciler')
   })
 })
