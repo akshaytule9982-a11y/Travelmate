@@ -944,6 +944,27 @@ export default function TravelMateGlobe({ className }: { className?: string } = 
 
     mapRef.current = map;
 
+    // Prevent unhandled MapLibre AJAXError console errors when ArcGIS raster tiles
+    // are aborted, throttled, or transiently fail during globe spin/zoom.
+    map.on('error', (event) => {
+      const err = (event as { error?: { name?: string; status?: number; message?: string }; sourceId?: string })?.error;
+      const sourceId = (event as { sourceId?: string })?.sourceId;
+      const message = String(err?.message || '');
+      const status = typeof err?.status === 'number' ? err.status : undefined;
+      const isTransientTileError =
+        Boolean(sourceId) ||
+        err?.name === 'AJAXError' ||
+        /failed to fetch|networkerror|abort/i.test(message) ||
+        status === 0 ||
+        status === 404 ||
+        status === 429 ||
+        (typeof status === 'number' && status >= 500);
+      if (isTransientTileError) {
+        return;
+      }
+      console.warn('[TravelMateGlobe] Map warning:', message || err);
+    });
+
     // Moderate spinning Earth rotation at globe orbit view
     let idleTimer: ReturnType<typeof setTimeout>;
     let animFrameId: number;

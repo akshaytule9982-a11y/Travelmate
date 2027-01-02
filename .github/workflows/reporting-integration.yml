@@ -1,0 +1,248 @@
+name: TravelMate Authenticated Reporting Integration
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: reporting-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  reporting-e2e:
+    name: Auth + Firestore Emulators + PostgreSQL 16 / PostgREST E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      NODE_ENV: 'test'
+      FIREBASE_PROJECT_ID: 'demo-travelmate'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Bun (for bun.lock reproducibility)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Set up Java 21 (required by Firebase Emulator Suite)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install project dependencies (frozen lockfile)
+        run: |
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --frozen-lockfile
+          elif [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            echo "ERROR: No lockfile found (expected bun.lock or package-lock.json)."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL client and pinned Firebase CLI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          npm install -g firebase-tools@15.39.0 --no-audit --no-fund
+
+      - name: Generate ephemeral CI database password and PostgREST JWTs
+        run: |
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const pgAdminPw = crypto.randomBytes(24).toString("hex");
+            const authPw = crypto.randomBytes(24).toString("hex");
+            const jwtSecret = crypto.randomBytes(32).toString("hex");
+            const b64u = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+            const sign = (role) => {
+              const now = Math.floor(Date.now() / 1000);
+              const header = b64u({ alg: "HS256", typ: "JWT" });
+              const payload = b64u({ role, iat: now, exp: now + 3600 });
+              const sig = crypto.createHmac("sha256", jwtSecret).update(`${header}.${payload}`).digest("base64url");
+              return `${header}.${payload}.${sig}`;
+            };
+            const serviceJwt = sign("service_role");
+            const authenticatedJwt = sign("authenticated");
+            const anonJwt = sign("anon");
+            for (const s of [pgAdminPw, authPw, jwtSecret, serviceJwt, authenticatedJwt, anonJwt]) {
+              console.log(`::add-mask::${s}`);
+            }
+            fs.appendFileSync(process.env.GITHUB_ENV, [
+              `PG_EPHEMERAL_ADMIN_PW=${pgAdminPw}`,
+              `PGRST_AUTHENTICATOR_PW=${authPw}`,
+              `PGRST_EPHEMERAL_SECRET=${jwtSecret}`,
+              `TEST_POSTGREST_SERVICE_JWT=${serviceJwt}`,
+              `TEST_POSTGREST_AUTHENTICATED_JWT=${authenticatedJwt}`,
+              `TEST_POSTGREST_ANON_JWT=${anonJwt}`,
+              `TEST_POSTGREST_URL=http://127.0.0.1:3001`,
+            ].join("\n") + "\n");
+          '
+
+      - name: Start isolated Docker bridge network and ephemeral PostgreSQL 16
+        run: |
+          docker network create travelmate-ci-net
+          docker run -d --name postgres-ci \
+            --network travelmate-ci-net \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD="${PG_EPHEMERAL_ADMIN_PW}" \
+            -e POSTGRES_DB=travelmate_test \
+            postgres:16-alpine
+          for i in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U postgres -d travelmate_test >/dev/null 2>&1; then
+              echo "PostgreSQL 16 is ready."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ERROR: PostgreSQL 16 failed to start."
+          docker logs postgres-ci || true
+          exit 1
+
+      - name: Bootstrap roles, apply 6 approved migrations, and apply explicit grants/revokes
+        env:
+          PGPASSWORD: ${{ env.PG_EPHEMERAL_ADMIN_PW }}
+        run: |
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -v authenticator_pw="${PGRST_AUTHENTICATOR_PW}" -f tests/fixtures/postgres-test-roles.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261221_username_credentials.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261221_moderation_reports_audit.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261223_phase31_reporting_outbox.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261223_phase32_admin_moderation.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261224_phase33_enforcement_lifecycle.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261226_phase352_reports_idempotency_unique.sql
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 -f tests/fixtures/postgres-test-grants.sql
+
+      - name: Verify RLS catalog state, SQL privilege revocations, and authenticator role switching
+        env:
+          PGPASSWORD: ${{ env.PG_EPHEMERAL_ADMIN_PW }}
+        run: |
+          psql -h 127.0.0.1 -U postgres -d travelmate_test -v ON_ERROR_STOP=1 <<'SQL'
+            do $$
+            declare
+              tbl text;
+              rls_on boolean;
+              policy_cnt integer;
+              role_name text;
+              priv text;
+              tables text[] := array[
+                'username_credentials',
+                'moderation_reports',
+                'moderation_audit_log',
+                'moderation_report_outbox',
+                'moderation_moderators',
+                'moderation_user_actions'
+              ];
+            begin
+              foreach tbl in array tables loop
+                -- 1. Verify RLS is enabled (separate from SQL privileges).
+                select c.relrowsecurity into rls_on
+                from pg_class c
+                join pg_namespace n on n.oid = c.relnamespace
+                where n.nspname = 'public' and c.relname = tbl;
+                if rls_on is distinct from true then
+                  raise exception 'RLS is NOT enabled on public.%', tbl;
+                end if;
+
+                -- Verify zero permissive policies exist on server-only tables.
+                select count(*) into policy_cnt
+                from pg_policies
+                where schemaname = 'public' and tablename = tbl;
+                if policy_cnt <> 0 then
+                  raise exception 'Unexpected pg_policies count (%) on public.%', policy_cnt, tbl;
+                end if;
+
+                -- 2. Verify anon, authenticated, and authenticator have zero SQL table privileges.
+                foreach role_name in array array['anon', 'authenticated', 'authenticator'] loop
+                  foreach priv in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE'] loop
+                    if has_table_privilege(role_name, format('public.%I', tbl), priv) then
+                      raise exception 'Role % unexpectedly has % on public.%', role_name, priv, tbl;
+                    end if;
+                  end loop;
+                end loop;
+
+                -- 3. Verify service_role has explicit table privileges.
+                foreach priv in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE'] loop
+                  if not has_table_privilege('service_role', format('public.%I', tbl), priv) then
+                    raise exception 'service_role missing % on public.%', priv, tbl;
+                  end if;
+                end loop;
+              end loop;
+
+              -- Verify sequence privileges for bigserial column.
+              if has_sequence_privilege('anon', 'public.moderation_audit_log_id_seq', 'USAGE')
+                or has_sequence_privilege('authenticated', 'public.moderation_audit_log_id_seq', 'USAGE')
+                or has_sequence_privilege('authenticator', 'public.moderation_audit_log_id_seq', 'USAGE') then
+                raise exception 'Client or authenticator role unexpectedly holds sequence privilege';
+              end if;
+              if not has_sequence_privilege('service_role', 'public.moderation_audit_log_id_seq', 'USAGE') then
+                raise exception 'service_role missing USAGE on public.moderation_audit_log_id_seq';
+              end if;
+            end $$;
+          SQL
+          # Verify PostgREST login role (authenticator) can SET ROLE into anon, authenticated, service_role.
+          PGPASSWORD="${PGRST_AUTHENTICATOR_PW}" psql -h 127.0.0.1 -U authenticator -d travelmate_test -v ON_ERROR_STOP=1 <<'SQL'
+            begin;
+            set local role anon;
+            do $$ begin if current_user <> 'anon' or session_user <> 'authenticator' then raise exception 'anon switch failed'; end if; end $$;
+            reset role;
+            set local role authenticated;
+            do $$ begin if current_user <> 'authenticated' or session_user <> 'authenticator' then raise exception 'authenticated switch failed'; end if; end $$;
+            reset role;
+            set local role service_role;
+            do $$ begin if current_user <> 'service_role' or session_user <> 'authenticator' then raise exception 'service_role switch failed'; end if; end $$;
+            commit;
+          SQL
+
+      - name: Start PostgREST container (listening on 0.0.0.0:3000, published on 127.0.0.1:3001:3000)
+        run: |
+          docker run -d --name postgrest-ci \
+            --network travelmate-ci-net \
+            -p 127.0.0.1:3001:3000 \
+            -e PGRST_DB_URI="postgres://authenticator:${PGRST_AUTHENTICATOR_PW}@postgres-ci:5432/travelmate_test" \
+            -e PGRST_DB_SCHEMA="public" \
+            -e PGRST_DB_ANON_ROLE="anon" \
+            -e PGRST_JWT_SECRET="${PGRST_EPHEMERAL_SECRET}" \
+            -e PGRST_SERVER_HOST="0.0.0.0" \
+            -e PGRST_SERVER_PORT="3000" \
+            postgrest/postgrest:v12.2.3
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:3001/ >/dev/null; then
+              echo "PostgREST is ready on 127.0.0.1:3001."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ERROR: PostgREST failed to start in time."
+          docker logs postgrest-ci || true
+          exit 1
+
+      - name: Run isolated authenticated reporting E2E suite (Auth + Firestore Emulators)
+        run: firebase emulators:exec --only auth,firestore --project demo-travelmate "npm run test:reporting:e2e"
+
+      - name: Run existing security, rules lint, TypeScript, and build regressions
+        run: |
+          npm run test:rules:lint
+          npm run test:security
+          npm run lint
+          npm run build
+
+      - name: Destroy ephemeral PostgREST, PostgreSQL 16, and Docker network
+        if: always()
+        run: |
+          docker rm -f postgrest-ci postgres-ci >/dev/null 2>&1 || true
+          docker network rm travelmate-ci-net >/dev/null 2>&1 || true

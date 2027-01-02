@@ -13,6 +13,7 @@
     "test:security": "tsx --test tests/security.test.ts",
     "test:rules:lint": "eslint firestore.rules",
     "test:rules:emulator": "tsx --test firestore.rules.test.ts",
+    "test:reporting:e2e": "tsx --test tests/reporting-e2e.test.ts",
     "supabase:deploy": "supabase functions deploy mate --no-verify-jwt",
     "supabase:deploy:travelai": "supabase functions deploy travelai --no-verify-jwt",
     "supabase:deploy:all": "supabase functions deploy --no-verify-jwt"
