@@ -3607,7 +3607,7 @@ describe('TravelMate Phase 2 Security Suite', () => {
     assert.equal(pkg.overrides['body-parser'], '^1.20.9')
     assert.equal(pkg.overrides.dompurify, '^3.5.2')
     assert.equal(pkg.overrides['es-toolkit'], '^1.53.1')
-    assert.equal(pkg.overrides.ws, '8.23.2')
+    assert.equal(pkg.overrides.ws, '8.23.4')
   })
 
   it('35. Phase 3.5.2: verifies moderation_reports ON CONFLICT idempotency contract (duplicate, distinct, NULL keys), moderation_user_actions 409 contract, and migration safety invariants', async () => {
